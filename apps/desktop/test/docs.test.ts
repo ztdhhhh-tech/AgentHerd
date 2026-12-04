@@ -79,13 +79,22 @@ describe("the 文档 page (ADR 0108)", () => {
     writeFileSync(join(root, "a", "d.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
     writeFileSync(join(root, "a", "c.html"), "<p>hi</p>");
     writeFileSync(join(home, "secret.png"), png);
-    symlinkSync(join(home, "secret.png"), join(root, "a", "link.png"));
+    let linked = false;
+    try {
+      symlinkSync(join(home, "secret.png"), join(root, "a", "link.png"));
+      linked = true;
+    } catch (error) {
+      // Windows makes a symbolic link only in Developer Mode or from an elevated shell.
+      if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM") {
+        throw error;
+      }
+    }
 
     expect(docPicture(join(root, "a", "x.png"), root)).toMatch(/^data:image\/png;base64,/);
     expect(docPicture(join(root, "a", "d.svg"), root)).toMatch(/^data:image\/svg\+xml;base64,/);
     expect(docHtml(join(root, "a", "c.html"), root)).toBe("<p>hi</p>");
     expect(docPicture(join(home, "secret.png"), root)).toBeUndefined();
-    expect(docPicture(join(root, "a", "link.png"), root)).toBeUndefined();
+    if (linked) expect(docPicture(join(root, "a", "link.png"), root)).toBeUndefined();
     expect(docPicture(join(root, "a", "..", "..", "secret.png"), root)).toBeUndefined();
     expect(insideDocs("a/x.png", root)).toBeUndefined();
     expect(docHtml(join(root, "a", "x.png"), root)).toBeUndefined();
