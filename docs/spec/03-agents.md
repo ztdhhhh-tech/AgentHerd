@@ -6,7 +6,8 @@ Applied ADRs: [0015](../adr/0015-acp-is-the-only-runtime-protocol.md),
 [0125](../adr/0125-qwen-code-the-owners-own-install.md),
 [0126](../adr/0126-oh-my-pi.md),
 [0140](../adr/0140-check-qwen-codes-initial-approval-mode.md),
-[0141](../adr/0141-limit-acp-session-setup.md).
+[0141](../adr/0141-limit-acp-session-setup.md),
+[0142](../adr/0142-manage-the-acp-process-tree.md).
 
 AgentHerd reaches agents in two ways, from one rule set. Only the ACP runtime is built; rule export
 is put off ([§2](#2-rule-export)):
@@ -22,8 +23,8 @@ one has a row in [open-questions.md](open-questions.md).
 ## 1. ACP runtime
 
 AgentHerd is an [Agent Client Protocol](https://agentclientprotocol.com) client
-(`@agentclientprotocol/sdk`). It starts the agent as a child process and talks JSON-RPC over
-stdio. There is no agent-specific runtime code in the core.
+(`@agentclientprotocol/sdk`). It starts each agent through a supervisor and talks JSON-RPC
+over stdio. There is no agent-specific runtime code in the core.
 
 ### Agent profiles
 
@@ -194,7 +195,8 @@ Codex runs with `CODEX_PATH` naming that CLI. An owner's own `CODEX_PATH` wins.
 A task runs with a model from the owner's list: the Herder picks it and the agent gets it through
 env (Pi, Codex; see [ADR 0025](../adr/0025-herder-picks-model-per-task.md)). When Codex fails
 to start or its first turn breaks before acting, the task moves to Pi with the same model,
-except for [ACP startup timeouts](#acp-startup-timeouts).
+except for [ACP startup timeouts](#acp-startup-timeouts) and
+[interrupted work](#connection-loss-and-process-cleanup).
 Codex can run GPT models on any OpenAI-style service and every model of the owner's own
 OpenAI-compatible services (relays usually offer the Responses API for all their models); other
 built-in providers without Responses stay with Pi ([ADR 0044](../adr/0044-codex-runs-relay-models.md),
@@ -230,7 +232,8 @@ a claude.ai login ([ADR 0069](../adr/0069-claude-code-the-owners-own-or-download
   `permissions.defaultMode: "default"` and auto mode off, so every edit and command asks the owner
   through AgentHerd; the owner's own `~/.claude` is not used.
 - When startup fails or the first turn breaks before acting, the task moves to Pi with the same
-  model, except for [ACP startup timeouts](#acp-startup-timeouts).
+  model, except for [ACP startup timeouts](#acp-startup-timeouts) and
+  [interrupted work](#connection-loss-and-process-cleanup).
 
 ### ZCode
 
@@ -391,9 +394,29 @@ The `cwd` a task's agent gets ([ADR 0043](../adr/0043-tasks-work-on-hidden-copie
 `starting`, `working`, `waiting-approval`, `idle` (turn ended), `looping`, `error`, `ended`.
 `looping` is set by the watchdog ([04-herder.md](04-herder.md#watchdog)).
 
-### Restarts
+### Connection loss and process cleanup
 
-Agent processes are children of the core. If the core stops, its agent sessions stop.
+The client watches for process exit and a broken ACP connection, even between turns.
+Silence alone does not end a turn. The [Watchdog](04-herder.md#watchdog) still reports
+long pauses. [Setup deadlines](#acp-startup-timeouts) still apply.
+
+- On disconnect, AgentHerd stops accepting work on that connection, revokes its MCP
+  access and expires open approvals. A card that arrives late cannot authorize a call
+  or replace a newer approval. An MCP call still waiting for approval returns an error.
+- If the connection breaks while the agent is still running, AgentHerd stops the agent
+  without replaying the prompt. A permission request counts as activity even when
+  the agent sent no preceding tool call. A crash after that request cannot trigger
+  a first-turn retry on another agent or model.
+- If the agent exits during delivery of a completed report, the owner gets that result
+  once. If the task has only reported progress and still has work in the background,
+  the owner gets a failure report. The owner can ask to continue an ended task.
+
+Each launch has a separate Windows job or POSIX process group
+([ADR 0142](../adr/0142-manage-the-acp-process-tree.md)). When the agent exits or
+the host stops, the supervisor cleans up the other members. It never searches for
+old PIDs. On POSIX, a process that leaves the group is outside this cleanup.
+
+### Restarts
 
 - **Stopping** (quit, restart, `SIGINT`/`SIGTERM`; the desktop app asks its host to stop
   instead of killing it): before the agents are closed the owner gets one message listing the

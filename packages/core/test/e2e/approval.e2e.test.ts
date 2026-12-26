@@ -104,6 +104,66 @@ describe("E2E-OWNER-ONLY", () => {
 });
 
 describe("E2E-DUPLICATE-ACTION", () => {
+  function hold() {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { pending, release };
+  }
+
+  it("closes a card that finishes sending after the turn was cancelled", async () => {
+    const clock = new FakeClock();
+    const { channel, store, herd } = await setup(ONE_PERMISSION("cancelled"), { clock });
+    const sending = hold();
+    const send = channel.send.bind(channel);
+    channel.send = async (view, opts) => {
+      const ref = await send(view, opts);
+      if (view.kind === "item") await sending.pending;
+      return ref;
+    };
+
+    const { taskId, turn } = await herd.startTask("mock", dir, "Check the project");
+    const card = await channel.waitFor(isOpenItem);
+    const { itemId } = card.view as ItemView;
+    await herd.cancelTurn(taskId);
+    await turn;
+    expect(store.getItem(itemId)?.state).toBe("expired");
+    const timers = clock.pending();
+    sending.release();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(card.view).toMatchObject({ final: expect.stringContaining("Expired"), options: [] });
+    expect(clock.pending()).toBe(timers);
+    await channel.tap(itemId, "allow");
+    expect(store.decisionsFor(itemId)).toEqual([]);
+  });
+
+  it("a late card update cannot remove the next turn's waiting item", async () => {
+    const script = ONE_PERMISSION("allow") + ONE_PERMISSION("deny").replace("turns:", "");
+    const { channel, store, herd } = await setup(script);
+    const updating = hold();
+    const update = channel.update.bind(channel);
+    channel.update = async (ref, view) => {
+      if (view.kind === "item") await updating.pending;
+      await update(ref, view);
+    };
+
+    const { taskId, turn } = await herd.startTask("mock", dir, "First turn");
+    const first = await channel.waitFor(isOpenItem);
+    const clicked = channel.tap((first.view as ItemView).itemId, "allow");
+    await turn;
+    const next = herd.promptTask(taskId, "Second turn");
+    const second = await channel.waitFor((m) => m !== first && isOpenItem(m));
+    updating.release();
+    await clicked;
+
+    const { itemId } = second.view as ItemView;
+    await channel.tap(itemId, "deny");
+    expect(store.decisionsFor(itemId)).toMatchObject([{ action: "deny" }]);
+    await next;
+  });
+
   it("a second tap is dropped", async () => {
     const { channel, store, herd } = await setup(ONE_PERMISSION("allow"));
     const run = herd.run("mock", dir, "go");

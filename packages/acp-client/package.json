@@ -13,6 +13,7 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "2.4.0",
     "@agentherd/protocol": "workspace:*",
-    "@agentherd/rules": "workspace:*"
+    "@agentherd/rules": "workspace:*",
+    "koffi": "3.5.1"
   }
 }

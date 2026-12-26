@@ -10,6 +10,7 @@ export {
 } from "./command.ts";
 export {
   ACP_STARTUP_TIMEOUTS,
+  AcpDisconnectedError,
   type AcpStartupTimeouts,
   AcpTimeoutError,
   type AgentConnection,

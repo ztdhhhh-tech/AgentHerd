@@ -338,10 +338,11 @@ export class McpGateway {
     const taskId = this.tasks.get(token);
     if (taskId === undefined) throw new UnknownTokenError();
     const ready = this.readiness.get(token);
+    // Tool lookup and approval can outlive this token, even for agents without a mode check.
     return this.answer(
       taskId,
       msg,
-      ready === undefined ? undefined : () => this.tasks.has(token) && ready(),
+      () => this.tokens.get(taskId) === token && (ready === undefined || ready() === true),
     );
   }
 

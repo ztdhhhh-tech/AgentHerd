@@ -263,7 +263,7 @@ export interface Following {
   /** The turn ended with work still running in the background: checks so far, the next one. */
   background?: { checks: number; timer?: Timer };
   /** Text and tool calls of the current turn, and where the last `herd_report` call sits in them. */
-  turn: { text: string; toolCalls: number; reportedAt?: number };
+  turn: { text: string; toolCalls: number; reportedAt?: number; requestedPermission?: boolean };
   /** Reply text since the last tool call, not yet in the transcript. */
   pending?: string;
   /** Turns that ended normally; a model switch only happens before the first. */
@@ -275,6 +275,8 @@ export interface Following {
   /** Turns the owner asked for (not AgentHerd's background checks); more than one may mean a correction. */
   ownerTurns?: number;
   connection?: AgentConnection;
+  /** Card updates already started when the transport was lost. Join them during teardown. */
+  expiring?: Promise<void>;
   agentSessionId?: string;
   /** The session completed permission-mode preparation (ZCode, ADR 0112). */
   modeConfirmed?: boolean;

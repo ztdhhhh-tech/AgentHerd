@@ -45,6 +45,8 @@ export const SKIP_ALL = "skip-all";
 export interface Answerable {
   /** Returns false when the agent no longer waits (it was cancelled or exited). */
   answer(answer: OwnerAnswer): boolean | Promise<boolean | { answered: boolean; final?: string }>;
+  /** Release a waiting tool call without recording an owner decision. */
+  expire?(): void;
 }
 
 interface Entry {
@@ -470,11 +472,15 @@ export class Inbox {
     const queue = this.queues.get(sessionId);
     if (queue === undefined) return;
     this.queues.delete(sessionId);
+    const updates: Promise<void>[] = [];
     for (const entry of queue) {
       if (entry.closing) continue;
       entry.closing = true;
-      await this.finish(entry, "expired", this.texts.expired(why));
+      entry.target.expire?.();
+      updates.push(this.finish(entry, "expired", this.texts.expired(why)));
     }
+    // Release every waiting call before a slow card refresh can hold up the queue.
+    await Promise.all(updates);
   }
 
   async stop(): Promise<void> {
@@ -533,22 +539,25 @@ export class Inbox {
     try {
       ref = await this.send(entry.local, this.cardView(card));
     } catch (error) {
+      if (entry.closing) return;
       if (!entry.separateCard) throw error;
       store.audit("channel.error", { op: "send", itemId: entry.item.id });
-      if (!entry.closing) {
-        entry.closing = true;
-        await entry.target.answer("deny");
-        await this.finish(entry, "expired", this.texts.expired("approval card could not be sent"));
-        await this.next(entry.item.sessionId);
-      }
+      entry.closing = true;
+      await entry.target.answer("deny");
+      await this.finish(entry, "expired", this.texts.expired("approval card could not be sent"));
+      await this.next(entry);
       return;
     }
     card.ref = ref;
-    for (const e of card.entries) store.updateItem(e.item.id, { messageRef: ref });
-    store.audit("item.sent", { itemId: entry.item.id });
-    for (const e of card.entries) this.arm(e);
-    // Items that joined while the card was being sent.
-    if (card.entries.length > 1) await this.refresh(card);
+    // While send was pending another item could join, or the session could end before
+    // finish had a message reference to update. Never arm an expired item again.
+    for (const e of card.entries) {
+      if (e.closing) continue;
+      store.updateItem(e.item.id, { messageRef: ref });
+      this.arm(e);
+    }
+    if (!entry.closing) store.audit("item.sent", { itemId: entry.item.id });
+    if (entry.final !== undefined || card.entries.length > 1) await this.refresh(card);
   }
 
   /** One reminder, then the timeout: not done (ADR 0056). */
@@ -622,7 +631,7 @@ export class Inbox {
     const outcome = typeof result === "boolean" ? result : await result;
     if (!(typeof outcome === "boolean" ? outcome : outcome.answered)) {
       await this.finish(entry, "expired", this.texts.expired(this.texts.agentStoppedWaiting));
-      await this.next(entry.item.sessionId);
+      await this.next(entry);
       return;
     }
     const decision: Decision = {
@@ -650,7 +659,7 @@ export class Inbox {
       "decided",
       typeof outcome === "boolean" ? final : (outcome.final ?? final),
     );
-    await this.next(entry.item.sessionId);
+    await this.next(entry);
   }
 
   private async finish(entry: Entry, state: "decided" | "expired", final: string): Promise<void> {
@@ -744,9 +753,11 @@ export class Inbox {
     return view;
   }
 
-  private async next(sessionId: string): Promise<void> {
+  private async next(previous: Entry): Promise<void> {
+    const { sessionId } = previous.item;
     const queue = this.queues.get(sessionId);
-    if (queue === undefined) return;
+    // A late update may belong to the previous turn of this task.
+    if (queue?.[0] !== previous) return;
     queue.shift();
     const head = queue[0];
     if (head === undefined) {

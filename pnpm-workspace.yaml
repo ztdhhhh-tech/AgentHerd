@@ -6,6 +6,8 @@ allowBuilds:
   "@google/genai": false
   electron: true
   esbuild: true
+  # Use the platform prebuild. Agent startup must never need a local C++ toolchain.
+  koffi: false
   onnxruntime-node: false
   protobufjs: false
   sharp: false

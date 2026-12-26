@@ -255,6 +255,10 @@ export async function approveAppCalls(
           resolve(answer === "allow");
           return true;
         },
+        expire: () => {
+          done = true;
+          resolve(false);
+        },
       },
       decision.reason,
       ctx.following.get(taskId)?.task.title,

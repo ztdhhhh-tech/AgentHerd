@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AcpDisconnectedError,
   AcpTimeoutError,
   type AgentConnection,
   AgentSpawnError,
@@ -150,6 +151,7 @@ export async function verifyProfile(
     // A check timeout or mode failure is definitive. Do not infer login trouble from stderr.
     if (
       abort.signal.aborted ||
+      error instanceof AcpDisconnectedError ||
       error instanceof AcpTimeoutError ||
       error instanceof InitialModeError
     ) {

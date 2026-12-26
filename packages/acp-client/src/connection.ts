@@ -5,6 +5,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import {
   type ClientConnection,
   type ContentBlock,
@@ -19,7 +20,7 @@ import {
 } from "@agentclientprotocol/sdk";
 import { type AgentProfile, type ToolCallInfo, ZCODE_PROFILE } from "@agentherd/protocol";
 import { redact } from "@agentherd/rules";
-import { commandLine, killTree } from "./command.ts";
+import { commandLine } from "./command.ts";
 import {
   initialModeProblem,
   type ModelChoice,
@@ -127,6 +128,14 @@ export class InitialModeError extends Error {
   override readonly name = "InitialModeError";
 }
 
+/** No result was confirmed before the transport was lost. */
+export class AcpDisconnectedError extends Error {
+  override readonly name = "AcpDisconnectedError";
+  constructor() {
+    super("The ACP connection closed before the request completed");
+  }
+}
+
 /** An image for a prompt; `data` is base64. */
 export interface PromptImage {
   data: string;
@@ -178,6 +187,8 @@ export function permissionNote(response: { _meta?: unknown }): string | undefine
 interface Events {
   update: SessionUpdateEvent;
   permission: PermissionRequest;
+  /** Stop accepting work immediately, even before the OS reports an exit code. */
+  disconnect: undefined;
   exit: ExitEvent;
 }
 
@@ -198,7 +209,10 @@ export interface AgentConnection {
   readonly agentVersion: string | undefined;
   /** Ways to sign in the agent offers (ACP `authMethods`); empty when it needs none. */
   readonly authMethods: { id: string; name: string; description?: string }[];
+  /** Root of this launch's private process tree, not a system-wide agent identifier. */
   readonly pid: number | undefined;
+  /** The process and transport are still available. Silence during a turn is not failure. */
+  readonly healthy: boolean;
   /** `mcpServers` are stdio MCP servers the agent starts for this session. */
   newSession(cwd: string, mcpServers?: StdioMcpServer[]): Promise<string>;
   /** Whether the agent can open a session it saved earlier (ACP `loadSession`). */
@@ -399,29 +413,55 @@ export async function startAgent(
     );
   let child: ChildProcess;
   try {
-    child = spawn(line.command, line.args, {
+    // The supervisor first establishes ownership, then passes these pipes to the agent.
+    // Keep agent arguments and environment off the supervisor's command line.
+    child = spawn(process.execPath, [fileURLToPath(new URL("./supervisor.ts", import.meta.url))], {
       cwd: options.cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, NODE_OPTIONS: undefined, ELECTRON_RUN_AS_NODE: "1" },
+      stdio: ["pipe", "pipe", "pipe", "ipc"],
+      detached: process.platform !== "win32",
       windowsHide: true,
-      ...(line.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
   } catch (error) {
     throw spawnError(error);
   }
-  child.stdin?.on("error", () => {});
+  const signalTree = (signal: "SIGTERM" | "SIGKILL") => {
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+    if (process.platform === "win32") {
+      // Terminating the supervisor closes the last Windows job handle.
+      child.kill(signal);
+    } else {
+      try {
+        process.kill(-child.pid, signal);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill(signal);
+      }
+    }
+  };
   let forced = false;
   const abort = () => {
     if (forced || child.exitCode !== null || child.signalCode !== null) return;
     forced = true;
-    killTree(child, "SIGKILL");
+    closeTransport();
+    signalTree("SIGKILL");
   };
-  options.signal?.addEventListener("abort", abort, { once: true });
   const ring = new StderrRing(sanitize);
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk: string) => ring.push(chunk));
 
   const emitter = new Emitter();
+  let closed = false;
+  let terminating = false;
+  let finished = false;
+  let lostTransport = false;
+  let reap: ReturnType<typeof setTimeout> | undefined;
+  const active = () => !closed && !forced && !finished && !terminating;
+  const healthy = () =>
+    active() &&
+    child.connected &&
+    child.stdin?.writable === true &&
+    child.stdout?.readable === true &&
+    !connection.signal.aborted;
   const open = new Map<string, PermissionRequest & { cancel(): void }>();
   let nextRequest = 1;
   const tracker = new ToolCallTracker();
@@ -450,15 +490,52 @@ export async function startAgent(
   let notes = false;
 
   let launchError: AgentSpawnError | undefined;
+  let result: Pick<ExitEvent, "code" | "signal"> | undefined;
+  child.on("message", (message: { spawnError: string } | Pick<ExitEvent, "code" | "signal">) => {
+    if ("spawnError" in message) {
+      launchError = spawnError(new Error(`spawn ${line.command} ${message.spawnError}`));
+    } else {
+      result = message;
+    }
+    if (child.connected) child.disconnect();
+  });
+  child.once("spawn", () => {
+    if (!active()) return;
+    child.send({ ...line, env }, (error) => {
+      if (error && !forced) {
+        launchError = spawnError(error);
+        abort();
+      }
+    });
+  });
   const exited = new Promise<ExitEvent>((resolve) => {
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (finished) return;
+      finished = true;
+      // If the group leader itself was killed it could not clean up its members.
+      // Use only the private group assigned at this spawn, once, at the exit event.
+      if (
+        process.platform !== "win32" &&
+        child.pid !== undefined &&
+        !forced &&
+        !result &&
+        !launchError
+      ) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH")
+            ring.push("Agent process group cleanup failed\n");
+        }
+      }
+      clearTimeout(reap);
       options.signal?.removeEventListener("abort", abort);
-      for (const request of open.values()) request.cancel();
+      closeTransport();
       // A pending prepareSession learns of the exit through the exited promise, which reports
       // the exit and its stderr instead of a bare "not confirmed".
-      const event = { code, signal, stderr: ring.snapshot() };
-      emitter.emit("exit", event);
+      const event = { ...(result ?? { code, signal }), stderr: ring.snapshot() };
       resolve(event);
+      emitter.emit("exit", event);
     };
     child.once("exit", finish);
     child.on("error", (error) => {
@@ -468,10 +545,10 @@ export async function startAgent(
       }
     });
   });
-  if (options.signal?.aborted) abort();
 
   const app = client({ name: "agentherd" })
     .onNotification(methods.client.session.update, ({ params }) => {
+      if (!healthy()) return;
       const event = toUpdateEvent(params, tracker);
       if (event.type === "mode") latestMode.set(params.sessionId, event.modeId ?? "");
       emitter.emit("update", event);
@@ -484,6 +561,7 @@ export async function startAgent(
       }
     })
     .onRequest(methods.client.session.requestPermission, ({ params }) => {
+      if (!healthy()) return { outcome: { outcome: "cancelled" as const } };
       const acpOptions: PermissionOption[] = params.options;
       return new Promise((resolve) => {
         let answered = false;
@@ -522,13 +600,31 @@ export async function startAgent(
   );
   const connection: ClientConnection = app.connect(stream);
   const agent = connection.agent;
-  let closed = false;
   const closeTransport = () => {
     if (closed) return;
     closed = true;
     for (const request of open.values()) request.cancel();
     connection.close();
   };
+
+  // EOF also occurs on ordinary process exit. Invalidate the connection immediately, but
+  // give the OS time to deliver the real exit status before killing an unresponsive peer.
+  const disconnected = () => {
+    if (!active()) return;
+    closeTransport();
+    reap = setTimeout(() => {
+      if (finished) return;
+      lostTransport = true;
+      abort();
+    }, EXIT_GRACE_MS);
+    reap.unref();
+    emitter.emit("disconnect", undefined);
+  };
+  connection.signal.addEventListener("abort", disconnected, { once: true });
+  child.stdin?.on("error", disconnected);
+  child.once("disconnect", disconnected);
+  options.signal?.addEventListener("abort", abort, { once: true });
+  if (options.signal?.aborted) abort();
 
   const exitError = (e: ExitEvent) =>
     launchError ??
@@ -589,6 +685,7 @@ export async function startAgent(
       }
       // A request can fail on EOF just before the more informative exit event.
       const e = await Promise.race([exited, delay(EXIT_GRACE_MS, null, { ref: false })]);
+      if (lostTransport || (e === null && reap !== undefined)) throw new AcpDisconnectedError();
       throw e === null ? requestError(error) : exitError(e);
     }
   };
@@ -602,7 +699,6 @@ export async function startAgent(
     });
   // SIGTERM, then SIGKILL after a grace period for an agent that ignores SIGTERM.
   // Windows has no SIGTERM: end stdin so polite stdio agents exit cleanly before SIGKILL.
-  let terminating = false;
   const terminate = () => {
     if (terminating || forced || child.exitCode !== null || child.signalCode !== null) return;
     terminating = true;
@@ -611,7 +707,7 @@ export async function startAgent(
         child.stdin.end();
       }
     } else {
-      killTree(child, "SIGTERM");
+      signalTree("SIGTERM");
     }
     const force = setTimeout(abort, CLOSE_GRACE_MS);
     force.unref();
@@ -645,6 +741,9 @@ export async function startAgent(
       ...(m.description ? { description: m.description } : {}),
     })),
     pid: child.pid,
+    get healthy() {
+      return healthy();
+    },
     acceptsImages: init.agentCapabilities?.promptCapabilities?.image === true,
     loadsSessions: init.agentCapabilities?.loadSession === true,
     async loadSession(sessionId, cwd, mcpServers = []) {

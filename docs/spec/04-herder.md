@@ -14,7 +14,8 @@ Applied ADRs: [0133](../adr/0133-mailbox-checks-and-receipts.md), [0003](../adr/
 [0125](../adr/0125-qwen-code-the-owners-own-install.md),
 [0126](../adr/0126-oh-my-pi.md),
 [0136](../adr/0136-the-herder-checks-a-result-before-telling-it.md),
-[0139](../adr/0139-a-task-learns-what-became-of-its-push.md).
+[0139](../adr/0139-a-task-learns-what-became-of-its-push.md),
+[0142](../adr/0142-manage-the-acp-process-tree.md).
 
 AgentHerd has three roles:
 
@@ -310,7 +311,13 @@ A session raises an alarm when:
 - the same tool call with the same arguments happens 3 times in one turn;
 - 3 turns in a row end with no file change and almost the same last message;
 - it is `working` for longer than `maxQuietMinutes` (default 30) with no new event;
-- the agent process exits unexpectedly.
+- the agent process exits while the turn is waiting for its response.
+
+A quiet turn alone does not stop an agent. Losing its ACP connection expires pending
+approvals and revokes access to the task's tools. A completed turn keeps its result even
+if the agent exits while the report is being sent. A background task that has only
+reported progress still owes the owner a result, so it sends a failure report on exit.
+See [connection loss and process cleanup](03-agents.md#connection-loss-and-process-cleanup).
 
 The Herder handles the alarm: it may prompt the agent, cancel the turn, or tell the owner. In
 `observe` mode it only tells the owner.

@@ -255,6 +255,23 @@ const isOpenItem = (m: SentMessage) =>
   m.view.kind === "item" && (m.view as ItemView).final === undefined;
 
 describe("E2E-MCP-APPS", () => {
+  it("settles a pending tool request without a decision when its turn ends", async () => {
+    const ran: string[] = [];
+    const { herd, tokens, channel } = await setup(profile(SLOW), fakeApps(ran));
+    const { taskId, turn } = await herd.startTask("mock", dir, "Mail Bob");
+    const pending = herd.mcp(tokens[0] as string, run("GMAIL_SEND_EMAIL"));
+    const card = await channel.waitFor(isOpenItem);
+    const { itemId } = card.view as ItemView;
+    await turn;
+    await herd.endTask(taskId, "done");
+    // Expiry must settle the caller even if nobody touched the open card.
+    expect((await pending)?.result).toMatchObject({ isError: true });
+    await channel.tap(itemId, "allow");
+    expect(herd.store.getItem(itemId)?.state).toBe("expired");
+    expect(herd.store.decisionsFor(itemId)).toEqual([]);
+    expect(ran).toEqual([]);
+  });
+
   it("a read and a write that stays in the account run without asking; the write goes into the report", async () => {
     const ran: string[] = [];
     const { herd, tokens, channel } = await setup(profile(SLOW), fakeApps(ran));

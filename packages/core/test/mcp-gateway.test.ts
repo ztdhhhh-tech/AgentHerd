@@ -261,6 +261,58 @@ describe("McpGateway with apps", () => {
     expect(ran).toEqual([["COMPOSIO_SEARCH_TOOLS", args]]);
   });
 
+  describe.each(["describe", "approve"])("while waiting for %s", (stage) => {
+    it.each(["revoked", "replaced", "no longer ready"])(
+      "never dispatches work for a session that is %s",
+      async (change) => {
+        let entered = () => {};
+        const waiting = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        let resume = () => {};
+        const paused = new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+        const pause = () => {
+          entered();
+          return paused;
+        };
+        const approve = vi.fn(async () => {
+          if (stage === "approve") await pause();
+          return true;
+        });
+        const run = vi.fn<AppTools["call"]>();
+        const recordApps = vi.fn(() => undefined);
+        const g = new McpGateway(() => {}, {
+          apps: () => ({
+            list: async () => [],
+            describe: async () => {
+              if (stage === "describe") await pause();
+              return new Map([["GMAIL_SEND_EMAIL", SEND]]);
+            },
+            call: run,
+          }),
+          approve,
+          recordApps,
+        });
+        let ready = true;
+        const token = g.register("task-1", change === "no longer ready" ? () => ready : undefined);
+        const request = call(1, "tools/call", { name: "GMAIL_SEND_EMAIL", arguments: {} });
+        const pending = g.handle(token, request);
+        await waiting;
+        if (change === "revoked") g.revoke("task-1");
+        else if (change === "replaced") g.register("task-1");
+        else ready = false;
+        resume();
+        const answer = await pending;
+        expect(run).not.toHaveBeenCalled();
+        expect(approve).toHaveBeenCalledTimes(stage === "approve" ? 1 : 0);
+        expect(recordApps).not.toHaveBeenCalled();
+        expect(answer?.result).toMatchObject({ isError: true });
+      },
+    );
+  });
+
   it("asks about each tool of a multi-execute call and runs it when allowed", async () => {
     const { g, token, ran, asked } = withApps(true);
     const args = {
