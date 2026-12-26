@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1457,6 +1458,62 @@ describe("Host", () => {
 });
 
 describe("local API socket", () => {
+  it("reads an isolated trace and overview without exposing task content", async () => {
+    const { host, home } = makeHost();
+    expect(host.taskTrace("missing")).toMatchObject({ spans: [], truncated: false });
+    expect(host.taskMetrics()).toMatchObject({ sampled: 0, traced: 0 });
+    await host.start();
+    const path = socketPath(home);
+    const server = await serveApi(host, path);
+    cleanups.unshift(() => server.close());
+    const client = await connectHost(path);
+    cleanups.unshift(async () => client.close());
+    const { store } = (host as unknown as { herd: Herd }).herd;
+    const taskId = randomUUID();
+    const now = Date.now();
+    const span = {
+      taskId,
+      id: randomUUID(),
+      kind: "turn",
+      status: "ok",
+      startedAt: now - 35,
+      endedAt: now,
+    } as const;
+    store.saveTask({
+      task: {
+        id: taskId,
+        title: "private title",
+        project: "private project",
+        agent: "private model",
+        stage: "done",
+        lastReport: "private report",
+        startedAt: new Date(now - 35).toISOString(),
+        updatedAt: new Date(now).toISOString(),
+        automaticDecisions: [],
+      },
+      profileId: "local",
+      cwd: "private path",
+      failed: false,
+    });
+    store.addTranscript(taskId, "prompt", "private prompt");
+    store.traces.put(span);
+    store.traces.put({ ...span, id: randomUUID(), taskId: randomUUID() });
+    const detail = await client.host.taskTrace(taskId);
+    expect(detail).toMatchObject({ spans: [span], truncated: false });
+    expect(detail.now).toBeGreaterThanOrEqual(now);
+    const metrics = await client.host.taskMetrics();
+    expect(metrics).toMatchObject({
+      sampled: 1,
+      traced: 1,
+      agents: [{ agent: "local", tasks: 1 }],
+      turns: { ok: 1, p95Ms: 35, successRate: 1 },
+    });
+    expect(JSON.stringify({ detail, metrics })).not.toContain("private");
+    await host.reconnect();
+    expect((await client.host.taskTrace(taskId)).spans).toEqual([span]);
+    expect(await client.host.taskMetrics()).toEqual(metrics);
+  });
+
   it("normalizes Windows home paths when deriving named pipe paths", () => {
     const pipe = socketPath("C:\\Users\\me\\.agentherd", "win32");
     expect(pipe).toMatch(/^\\\\\.\\pipe\\agentherd-[0-9a-f]{16}$/);

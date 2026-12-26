@@ -8,7 +8,8 @@ Applied ADRs: [0003](../adr/0003-herder-on-pi-agent-core.md), [0004](../adr/0004
 [0129](../adr/0129-herd-db-changes-are-kept-in-an-append-only-log.md) (proposed),
 [0130](../adr/0130-each-device-has-its-own-herder.md),
 [0131](../adr/0131-the-owner-chooses-the-sync-server.md),
-[0132](../adr/0132-devices-pair-by-link-and-compared-digits.md).
+[0132](../adr/0132-devices-pair-by-link-and-compared-digits.md),
+[0143](../adr/0143-trace-task-execution.md).
 
 ## 1. Layers
 
@@ -125,6 +126,20 @@ Rules:
   the new entries and keep the newest `cursor.limit`. A tool status edit or a reopened
   store changes the key and sends the full window again. Replace the entries when the key
   changes or the cursor is missing. Always replace the live text, even when it clears.
+- `taskTrace(taskId)` returns the task's retained [execution spans](03-agents.md#task-traces)
+  in start order, a `truncated` flag and the host's current time in Unix milliseconds.
+  The desktop shows this read-only timeline in 任务 → 执行追踪. A task with no recorded
+  spans returns an empty list.
+- `taskMetrics()` powers 任务 → 运行统计. It samples the 100 most recently updated saved
+  tasks and reports how many have traces and how many traces were truncated. Only
+  retained root turns count toward the overall and per-agent turn statistics. Each
+  task's turns, including retries, count under its most recently saved agent profile.
+  Success rate is `ok / (ok + error + interrupted)`. Running and cancelled turns have
+  separate counts. P50 and P95 use nearest ranks over successful turns with known
+  durations. An empty denominator or duration sample yields `null`.
+  The latest 100 failed or interrupted roots include setup failures. A failed tool
+  inside a successful turn remains visible in the trace. Each reporting task supplies
+  its latest available context snapshot and at most one session cost, grouped by currency.
 - Methods now (plan 011): `status`, `tasks` (tasks and open items, read-only; owners decide in
   the channel), `providers`, `models`, `putService`, `removeService`, `setKey`, `chooseModel`,
   `testModel`, `probeModels` (GET `/models` of an OpenAI- or Anthropic-compatible service, so
@@ -169,6 +184,12 @@ Deciding or expiring an item removes it from the index and keeps the row in hist
 
 Schema 26 adds the mailbox action and delivery tables. It also keeps the open items index
 when upgrading a database created by the mailbox preview.
+
+Schema 27 adds `task_spans` ([ADR 0143](../adr/0143-trace-task-execution.md)). Each task
+keeps up to 256 spans, giving priority to running spans and then recent completions.
+An insert and any eviction share one transaction. Open rows record the writer's process
+ID for restart checks. The local API omits it. The change log retains older writes.
+The upgrade leaves existing tasks intact and does not infer timings from their transcripts.
 
 Secrets (Feishu App Secret, model API keys) are stored in `<home>/secrets.json` (mode 600, in
 the mode 700 home), keyed `feishu:<appId>`, `model:<serviceId>` and, for a service signed in with

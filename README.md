@@ -40,7 +40,8 @@ Click the pet in the corner of your screen to tell the Herder what you want. The
 - **The Herder keeps watch.** It picks the agent and model, follows progress, notices a stuck task, and tells you each result in its own words.
 - **Tasks keep going.** Each task works on a copy of your project and is kept after it ends, so you can pick it up days later.
 - **Away from your desk?** You can bind a Feishu or Lark bot in Settings, even while tasks run. Send work from your phone and receive new messages, reports and approval cards there. Earlier messages and cards stay on your computer.
-- **You can see what happened.** The app shows every task's conversation, why the Herder took each step, and the tokens and cost of every request.
+- **See what happened.** Read the conversation, the Herder's reasons for each step and the usage of its model requests.
+- **Trace a task.** In Tasks, open 运行统计 to compare turn success rates and latency by agent. Select an incident or open 执行追踪 on a task to [inspect its timeline](docs/spec/03-agents.md#task-traces), including tools and approvals. Context use and session cost appear when the agent reports them.
 
 ### It asks only when it must
 

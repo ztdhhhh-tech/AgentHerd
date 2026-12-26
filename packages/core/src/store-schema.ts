@@ -342,7 +342,30 @@ CREATE INDEX IF NOT EXISTS mailbox_reminder_status ON mailbox_deliveries(source_
 export const OPEN_ITEMS_INDEX_SQL = `CREATE INDEX IF NOT EXISTS items_open_created
   ON items(created_at) WHERE state = 'open';`;
 
-export const LATEST_SCHEMA_VERSION = 26;
+/** Only internal ids, fixed categories, times and usage figures belong in a task trace. */
+export const TASK_SPANS_SQL = `CREATE TABLE IF NOT EXISTS task_spans(
+  seq INTEGER PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  span_id TEXT NOT NULL,
+  parent_id TEXT,
+  kind TEXT NOT NULL,
+  tool TEXT,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  status TEXT NOT NULL,
+  reason TEXT,
+  writer_pid INTEGER,
+  used INTEGER,
+  size INTEGER,
+  amount REAL,
+  currency TEXT,
+  truncated INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(task_id, span_id)
+);
+CREATE INDEX IF NOT EXISTS task_spans_time ON task_spans(task_id, started_at, seq);
+CREATE INDEX IF NOT EXISTS task_spans_running ON task_spans(task_id) WHERE status='running';`;
+
+export const LATEST_SCHEMA_VERSION = 27;
 
 export const SCHEMA_SQL = `
 CREATE TABLE sessions(
@@ -401,4 +424,5 @@ ${MAILBOX_V19_SQL}
 ${ACTIONS_TABLE_SQL}
 ${CHANGE_LOG_TABLES_SQL}
 ${DEVICE_TABLES_SQL}
+${TASK_SPANS_SQL}
 `;

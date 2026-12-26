@@ -35,6 +35,7 @@ export type Expectation = "allow" | "deny" | "cancelled";
 
 export type Step =
   | { type: "message"; text: string }
+  | { type: "usage"; used: number; size: number; cost?: { amount: number; currency: string } }
   /** Replies with the prompt text it got (tests check what AgentHerd sent). */
   | { type: "echo_prompt" }
   | { type: "stderr"; text: string }
@@ -216,6 +217,28 @@ function step(v: unknown, where: string): Step {
   switch (key) {
     case "message":
       return { type: "message", text: str(body, w) };
+    case "usage": {
+      if (!isObj(body)) throw new ScriptError(`${w}: expected a mapping`);
+      const { used, size, cost } = body;
+      if (typeof used !== "number" || !Number.isSafeInteger(used) || used < 0)
+        throw new ScriptError(`${w}.used: expected a non-negative integer`);
+      if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0)
+        throw new ScriptError(`${w}.size: expected a positive integer`);
+      if (cost === undefined) return { type: "usage", used, size };
+      if (
+        !isObj(cost) ||
+        typeof cost.amount !== "number" ||
+        !Number.isFinite(cost.amount) ||
+        cost.amount < 0
+      )
+        throw new ScriptError(`${w}.cost: expected a non-negative amount and a currency`);
+      return {
+        type: "usage",
+        used,
+        size,
+        cost: { amount: cost.amount, currency: str(cost.currency, `${w}.cost.currency`) },
+      };
+    }
     case "stderr":
       return { type: "stderr", text: str(body, w) };
     case "echo_prompt":

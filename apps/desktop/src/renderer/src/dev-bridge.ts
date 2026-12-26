@@ -82,6 +82,7 @@ import {
   sampleTranscript,
   sampleWatches,
 } from "./dev-fixtures";
+import { sampleTaskMetrics, sampleTaskTrace } from "./dev-task-trace";
 import { fakeProfile, profileFieldOf } from "./profile";
 
 type Listener<T> = (value: T) => void;
@@ -1527,6 +1528,8 @@ function installFakeBridge(): void {
     tasks: () => delay(tasks),
     transcript: (taskId) => delay(sampleTranscript(taskId)),
     taskActions: (taskId) => delay(sampleActions(taskId)),
+    taskTrace: (taskId) => delay(sampleTaskTrace(taskId)),
+    taskMetrics: () => delay(sampleTaskMetrics()),
     herderActivity: () => delay(sampleHerderActivity()),
     herderContext: (known?: string) =>
       delay(

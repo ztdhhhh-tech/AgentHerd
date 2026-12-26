@@ -25,6 +25,7 @@ import {
   type TaskFilter,
 } from "../tasks";
 import { OrphanItemDetailPane, TaskDetailPane } from "./tasks/TaskDetailPane";
+import { TaskObservability } from "./tasks/TaskObservability";
 import { type TaskSelection, TasksQueuePane } from "./tasks/TasksQueuePane";
 import { TasksTopBar } from "./tasks/TasksTopBar";
 
@@ -55,6 +56,7 @@ export function TasksPage() {
   const [filter, setFilter] = useState<TaskFilter>("all");
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
+  const [trace, setTrace] = useState<string | null>();
   const [endedManual, setEndedManual] = useState<boolean | undefined>();
   const [selection, setSelection] = useState<TaskSelection | undefined>(() => {
     const id = devOpen()?.replace(/^task-/, "");
@@ -208,6 +210,7 @@ export function TasksPage() {
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
       <TasksTopBar
         ownerCount={allBuckets.owner.length + allBuckets.others.length}
+        onMetrics={() => setTrace(null)}
         activeCount={allBuckets.active.length}
         stuckCount={allBuckets.stuck.length}
         totalCount={tasks.length}
@@ -276,12 +279,16 @@ export function TasksPage() {
         ) : (
           <TaskDetailPane
             key={selectedTask?.id ?? "none"}
+            onTrace={setTrace}
             task={selectedTask}
             items={selectedTask !== undefined ? (itemsByTask.get(selectedTask.id) ?? []) : []}
             pet={pet}
           />
         )}
       </div>
+      {trace !== undefined && (
+        <TaskObservability initial={trace} tasks={tasks} onClose={() => setTrace(undefined)} />
+      )}
     </div>
   );
 }

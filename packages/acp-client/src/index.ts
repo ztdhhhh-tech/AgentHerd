@@ -24,6 +24,7 @@ export {
   type PromptImage,
   permissionNote,
   type SessionUpdateEvent,
+  type SessionUsage,
   STDERR_LINES,
   STEER_CAPABILITY,
   STEER_METHOD,
@@ -31,6 +32,7 @@ export {
   type StdioMcpServer,
   type SteerParams,
   type SteerResponse,
+  sessionUsage,
   startAgent,
   takesSteering,
 } from "./connection.ts";

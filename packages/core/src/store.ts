@@ -64,10 +64,12 @@ import {
   SCHEMA_SQL,
   STATE_TABLE_SQL,
   TASK_ALLOWED_STEPS_SQL,
+  TASK_SPANS_SQL,
   TASK_WORKSPACE_SQL,
   TASKS_TABLE_SQL,
   TRANSCRIPT_TABLE_SQL,
 } from "./store-schema.ts";
+import { TaskTraceStore } from "./task-trace-store.ts";
 import type { Task } from "./tasks.ts";
 import type { TaskWorkspace } from "./workspace.ts";
 
@@ -118,6 +120,8 @@ export class Store {
   readonly mailbox: MailboxStore;
   /** Outside actions of tasks (ADR 0115). */
   readonly actions: ActionStore;
+  /** The recent execution spans of each task. */
+  readonly traces: TaskTraceStore;
   /** The owner's other devices (ADR 0130). */
   readonly devices: DeviceStore;
 
@@ -176,6 +180,10 @@ export class Store {
     this.herder = new HerderStore(this.db);
     this.mailbox = new MailboxStore(this.db);
     this.actions = new ActionStore(this.db, this.secrets);
+    this.traces = new TaskTraceStore(this.db, (run) => {
+      if (this.raw.isTransaction) run();
+      else this.db.transaction(run);
+    });
     this.devices = new DeviceStore(this.db);
     this.stmtUpsertSession = this.db.prepare(
       "INSERT OR REPLACE INTO sessions(id, profile_id, cwd, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -947,6 +955,10 @@ export class Store {
         if (version === 25) this.raw.exec(OPEN_ITEMS_INDEX_SQL);
         this.raw.exec(MAILBOX_PROGRESS_SQL);
         this.raw.prepare("UPDATE schema_version SET version = ?").run(26);
+      }
+      if (version < 27) {
+        this.raw.exec(TASK_SPANS_SQL);
+        this.raw.prepare("UPDATE schema_version SET version = ?").run(27);
       }
     }
     return versionRow === undefined || Number(versionRow.version) < LATEST_SCHEMA_VERSION;

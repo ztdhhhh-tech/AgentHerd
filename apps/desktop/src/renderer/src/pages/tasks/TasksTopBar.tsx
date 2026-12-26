@@ -1,7 +1,7 @@
 // Slim sticky top bar for 任务: conditional live status pills only (no redundant KPI cards).
 
-import { AlertTriangle } from "lucide-react";
-import { Dot } from "../../components/ui";
+import { AlertTriangle, ChartNoAxesCombined } from "lucide-react";
+import { Button, Dot } from "../../components/ui";
 import type { TaskFilter } from "../../tasks";
 
 export function TasksTopBar({
@@ -13,6 +13,7 @@ export function TasksTopBar({
   onFilter,
   onJumpStuck,
   onGoAgents,
+  onMetrics,
 }: {
   ownerCount: number;
   activeCount: number;
@@ -22,6 +23,7 @@ export function TasksTopBar({
   onFilter: (filter: TaskFilter) => void;
   onJumpStuck: () => void;
   onGoAgents: () => void;
+  onMetrics?: () => void;
 }) {
   const hasLive = ownerCount > 0 || activeCount > 0 || stuckCount > 0;
   return (
@@ -75,9 +77,15 @@ export function TasksTopBar({
         )}
       </div>
 
-      <span className="hidden truncate text-ink-muted text-xs md:inline">
+      <span className="ml-auto hidden truncate text-ink-muted text-xs lg:inline">
         在飞书或桌宠里让主管开任务，这里实时看进度与直接审批
       </span>
+      {onMetrics && (
+        <Button size="sm" className="app-no-drag shrink-0" onClick={onMetrics}>
+          <ChartNoAxesCombined size={14} />
+          运行统计
+        </Button>
+      )}
     </header>
   );
 }

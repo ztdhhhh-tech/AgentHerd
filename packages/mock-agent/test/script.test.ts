@@ -65,6 +65,20 @@ turns:
     ]);
   });
 
+  it("rejects malformed usage snapshots without quoting their values", () => {
+    for (const data of [
+      "private",
+      "{used: -1, size: 128}",
+      "{used: 1, size: 0}",
+      "{used: 1, size: 20, cost: {amount: -1, currency: USD}}",
+      "{used: 1, size: 20, cost: {amount: 0}}",
+    ]) {
+      const error = parseError(`turns:\n  - - usage: ${data}\n`);
+      expect(error.message).toContain("turns[0][0].usage");
+      expect(error.message).not.toContain(data);
+    }
+  });
+
   it("parses a tool_call with a default status of completed", () => {
     const script = parseScript(`
 turns:

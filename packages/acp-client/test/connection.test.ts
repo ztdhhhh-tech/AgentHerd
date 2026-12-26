@@ -10,6 +10,7 @@ import {
   type ExitEvent,
   type PermissionRequest,
   type SessionUpdateEvent,
+  sessionUsage,
   startAgent,
 } from "../src/index.ts";
 
@@ -87,11 +88,58 @@ turns:
     - message: "ran"
 `;
 
+describe("sessionUsage", () => {
+  it("projects only context counts and an optional known cost unit", () => {
+    const usage = { used: 0, size: 4096, cost: { amount: 0, currency: "credits" } };
+    const extra = { _meta: { detail: "private" }, raw: "private" };
+    expect(sessionUsage({ ...usage, ...extra, cost: { ...usage.cost, ...extra } })).toEqual(usage);
+    for (const cost of [
+      null,
+      { amount: -1, currency: "USD" },
+      { amount: Infinity, currency: "USD" },
+      { amount: "0.5", currency: "USD" },
+      { amount: 1, currency: "private diagnostic" },
+      { amount: 1, currency: "XYZ" },
+    ]) {
+      expect(sessionUsage({ ...usage, cost })).toEqual({ used: 0, size: 4096 });
+    }
+  });
+
+  it("drops invalid or unsafe counts", () => {
+    const valid = { used: 1, size: 2 };
+    for (const value of [null, "2", -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(sessionUsage({ ...valid, used: value })).toBeUndefined();
+      expect(sessionUsage({ ...valid, size: value })).toBeUndefined();
+    }
+    expect(sessionUsage({ ...valid, size: 0 })).toBeUndefined();
+    expect(sessionUsage(null)).toBeUndefined();
+  });
+});
+
 describe("startAgent with the mock agent", () => {
   it("initializes and reads the agent name", async () => {
     const { conn } = await start("name: scripted\nturns: []\n");
     expect(conn.agentName).toBe("scripted");
     expect(conn.protocolVersion).toBe(1);
+  });
+
+  it("keeps each session usage snapshot distinct from reply text", async () => {
+    const { conn, updates, sessionId } = await start(`
+turns:
+  - - usage: { used: 25, size: 4096 }
+    - message: "ok"
+    - usage: { used: 19, size: 4096, cost: { amount: 0.003, currency: USD } }
+`);
+    expect(await conn.prompt(sessionId, "go")).toEqual({ stopReason: "end_turn" });
+    expect(updates).toEqual([
+      { sessionId, type: "usage", usage: { used: 25, size: 4096 } },
+      { sessionId, type: "message", text: "ok" },
+      {
+        sessionId,
+        type: "usage",
+        usage: { used: 19, size: 4096, cost: { amount: 0.003, currency: "USD" } },
+      },
+    ]);
   });
 
   it("allow → allow_once, the turn continues", async () => {
@@ -114,6 +162,24 @@ describe("startAgent with the mock agent", () => {
     ]);
     expect(conn.stderr().join("\n")).toContain('"optionId":"allow"');
     expect(conn.stderr().join("\n")).not.toContain('"optionId":"always"');
+  });
+
+  it("reports cancellation once when approval has no safe ACP option", async () => {
+    const { conn, sessionId } = await start(
+      PERMISSION.replace(
+        "on_reject: end_turn",
+        "options: [{id: permanent, name: Always, kind: allow_always}]\n        on_reject: end_turn",
+      ),
+    );
+    const outcomes: unknown[] = [];
+    conn.on("permissionResult", (event) => outcomes.push(event));
+    const asked = nextPermission(conn);
+    const turn = conn.prompt(sessionId, "go");
+    const request = await asked;
+    expect(request.respond({ kind: "allow" })).toBe(true);
+    expect(request.respond({ kind: "deny" })).toBe(false);
+    await turn;
+    expect(outcomes).toEqual([{ requestId: request.requestId, outcome: "cancelled" }]);
   });
 
   it("deny → reject_once, the turn ends", async () => {

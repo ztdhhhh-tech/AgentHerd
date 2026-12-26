@@ -178,6 +178,17 @@ export function createMockAgent(script: Script, options: MockAgentOptions = {}):
     for (const step of steps) {
       if (signal.aborted) throw new Cancelled();
       switch (step.type) {
+        case "usage":
+          await client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: "usage_update",
+              used: step.used,
+              size: step.size,
+              ...(step.cost ? { cost: step.cost } : {}),
+            },
+          });
+          break;
         case "message":
           await client.notify(methods.client.session.update, {
             sessionId,

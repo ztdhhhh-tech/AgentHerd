@@ -147,7 +147,9 @@ import type {
   SocialTest,
   SocialView,
   SubscriptionView,
+  TaskMetricsView,
   TasksView,
+  TaskTraceView,
   Tier,
   TranscriptCursor,
   TranscriptView,
@@ -221,6 +223,7 @@ import { withSystemProxy } from "./proxy.ts";
 import { withQwenMemory } from "./qwen-home.ts";
 import { RuntimeStore } from "./runtimes.ts";
 import { combineApps, Socials } from "./socials.ts";
+import { taskMetricsView } from "./task-metrics.ts";
 import { computerName, systemName } from "./this-computer.ts";
 import { type VerifyOptions, verifyProfile } from "./verify.ts";
 import { deleteWatch, pauseWatch, watchViews } from "./watches.ts";
@@ -1897,6 +1900,19 @@ export class Host implements HostApi {
       startedAt: a.startedAt,
       ...(a.endedAt === undefined ? {} : { endedAt: a.endedAt }),
     }));
+  }
+
+  taskTrace(taskId: string): TaskTraceView {
+    const traces = this.herd?.store.traces;
+    return {
+      spans: traces?.list(taskId) ?? [],
+      truncated: traces?.truncated(taskId) ?? false,
+      now: Date.now(),
+    };
+  }
+
+  taskMetrics(): TaskMetricsView {
+    return taskMetricsView(this.herd?.store);
   }
 
   herderActivity(limit = HERDER_ACTIVITY_TURNS): HerderActivityView {

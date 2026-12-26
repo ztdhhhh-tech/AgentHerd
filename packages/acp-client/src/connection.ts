@@ -85,9 +85,60 @@ export interface StartOptions {
   signal?: AbortSignal;
 }
 
+/** The agent's current context occupancy and, when reported, cumulative session cost. */
+export interface SessionUsage {
+  used: number;
+  size: number;
+  cost?: { amount: number; currency: string };
+}
+
+const CURRENCIES = new Set([
+  "USD",
+  "CNY",
+  "EUR",
+  "GBP",
+  "JPY",
+  "HKD",
+  "CAD",
+  "AUD",
+  "INR",
+  "KRW",
+  "credits",
+]);
+
+/** Copy only known values from an untrusted ACP notification or a stored snapshot. */
+export function sessionUsage(value: unknown): SessionUsage | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+  const { used, size, cost } = value as Record<string, unknown>;
+  if (
+    typeof used !== "number" ||
+    !Number.isSafeInteger(used) ||
+    used < 0 ||
+    typeof size !== "number" ||
+    !Number.isSafeInteger(size) ||
+    size <= 0
+  )
+    return;
+  const snapshot: SessionUsage = { used, size };
+  if (typeof cost === "object" && cost !== null && !Array.isArray(cost)) {
+    const { amount, currency } = cost as Record<string, unknown>;
+    if (
+      typeof amount === "number" &&
+      Number.isFinite(amount) &&
+      amount >= 0 &&
+      typeof currency === "string" &&
+      CURRENCIES.has(currency)
+    ) {
+      snapshot.cost = { amount, currency };
+    }
+  }
+  return snapshot;
+}
+
 export interface SessionUpdateEvent {
   sessionId: string;
-  type: "message" | "tool_call" | "tool_call_update" | "plan" | "mode" | "other";
+  type: "message" | "tool_call" | "tool_call_update" | "plan" | "mode" | "usage" | "other";
+  usage?: SessionUsage;
   text?: string;
   toolCallId?: string;
   toolCall?: ToolCallInfo;
@@ -187,6 +238,8 @@ export function permissionNote(response: { _meta?: unknown }): string | undefine
 interface Events {
   update: SessionUpdateEvent;
   permission: PermissionRequest;
+  /** Actual ACP selection, including cancellation when the requested option was unavailable. */
+  permissionResult: { requestId: string; outcome: PermissionAnswer["kind"] };
   /** Stop accepting work immediately, even before the OS reports an exit code. */
   disconnect: undefined;
   exit: ExitEvent;
@@ -295,6 +348,12 @@ function toUpdateEvent(n: SessionNotification, tracker: ToolCallTracker): Sessio
     }
     case "plan":
       return { sessionId: n.sessionId, type: "plan" };
+    case "usage_update": {
+      const usage = sessionUsage(u);
+      return usage
+        ? { sessionId: n.sessionId, type: "usage", usage }
+        : { sessionId: n.sessionId, type: "other" };
+    }
     case "current_mode_update":
       return {
         sessionId: n.sessionId,
@@ -573,9 +632,14 @@ export async function startAgent(
           answered = true;
           open.delete(requestId);
           const note = answer.kind === "deny" && notes ? answer.note : undefined;
+          const outcome = toAcpOutcome(answer, acpOptions);
           resolve({
-            outcome: toAcpOutcome(answer, acpOptions),
+            outcome,
             ...(note === undefined ? {} : { _meta: { agentherd: { note } } }),
+          });
+          emitter.emit("permissionResult", {
+            requestId,
+            outcome: outcome.outcome === "cancelled" ? "cancelled" : answer.kind,
           });
           return true;
         };

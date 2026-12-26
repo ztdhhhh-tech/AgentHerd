@@ -147,3 +147,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0140](0140-check-qwen-codes-initial-approval-mode.md) | The built-in Qwen Code profile requires `modes.currentModeId` to equal `default` on each new or loaded session. | Proposed |
 | [0141](0141-limit-acp-session-setup.md) | Limit each ACP setup request and leave retry to the owner after a timeout | Proposed |
 | [0142](0142-manage-the-acp-process-tree.md) | Manage the process tree of each ACP connection | Proposed |
+| [0143](0143-trace-task-execution.md) | Trace task execution in the local store | Proposed |

@@ -20,6 +20,7 @@ import type {
   ModelSettings,
   ScheduleWhen,
   Task,
+  TaskSpan,
   TaskTold,
   TranscriptEntry,
 } from "@agentherd/core";
@@ -47,6 +48,7 @@ export type {
   MailboxKind,
   MailboxSource,
   ScheduleWhen,
+  TaskSpan,
 } from "@agentherd/core";
 export type { PairingProblem, PairingView } from "@agentherd/devices";
 export type {
@@ -172,6 +174,57 @@ export interface TasksView {
   tasks: Task[];
   /** Open items, waiting for the owner in the channel. */
   items: ItemSummary[];
+}
+
+/** The retained spans for one task, in creation order. Times are Unix milliseconds. */
+export interface TaskTraceView {
+  spans: TaskSpan[];
+  truncated: boolean;
+  /** Host time, for measuring work that is still running. */
+  now: number;
+}
+
+export interface TurnMetrics {
+  ok: number;
+  error: number;
+  cancelled: number;
+  interrupted: number;
+  running: number;
+  /** Fraction of completed attempts that succeeded. Excludes cancellations and running turns. */
+  successRate: number | null;
+  /** Nearest-rank wall times of successful turns with a known duration. */
+  p50Ms: number | null;
+  p95Ms: number | null;
+}
+
+/** Summary of the latest 100 saved tasks by update time. Only retained spans count. */
+export interface TaskMetricsView {
+  sampled: number;
+  traced: number;
+  /** Tasks in the sample whose earlier spans were pruned. */
+  truncated: number;
+  turns: TurnMetrics;
+  /** Each task belongs to its most recently saved agent profile. */
+  agents: Array<{ agent: string; tasks: number; turns: TurnMetrics }>;
+  /** The latest 100 failures or interruptions, including session setup. */
+  incidents: Array<{
+    spanId: string;
+    taskId: string;
+    kind: TaskSpan["kind"];
+    status: TaskSpan["status"];
+    reason?: TaskSpan["reason"];
+    at: number;
+  }>;
+  /** Sum of the last reported session costs. Count each task at most once. */
+  costs: Array<{ currency: string; amount: number; tasks: number }>;
+  /** Latest context snapshot per reporting task. Omitted costs stay unknown. */
+  usage: Array<{
+    taskId: string;
+    used: number;
+    size: number;
+    cost?: { amount: number; currency: string };
+    at: number;
+  }>;
 }
 
 /** What was said in one task; the app polls it while the task is open. */
@@ -1269,6 +1322,9 @@ export interface HostApi {
   transcript(taskId: string, known?: TranscriptCursor): TranscriptView;
   /** The task's outside actions, oldest first (ADR 0115). */
   taskActions(taskId: string): OutsideActionView[];
+  /** Task execution timings without prompts, commands, replies or diagnostics. */
+  taskTrace(taskId: string): TaskTraceView;
+  taskMetrics(): TaskMetricsView;
   /** What the Herder did, newest turn first: at most `limit` turns (default 200). */
   herderActivity(limit?: number): HerderActivityView;
   /**
@@ -1515,6 +1571,8 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "tasks",
   "transcript",
   "taskActions",
+  "taskTrace",
+  "taskMetrics",
   "herderActivity",
   "herderContext",
   "herderMessages",

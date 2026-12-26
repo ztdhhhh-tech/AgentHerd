@@ -3,7 +3,16 @@
 // report with expandable permissions/auto-decisions, and the inline live transcript.
 
 import type { PetView } from "@agentherd/host/api";
-import { Clock, Copy, Folder, ListTodo, Maximize2, ShieldCheck, Square } from "lucide-react";
+import {
+  Activity,
+  Clock,
+  Copy,
+  Folder,
+  ListTodo,
+  Maximize2,
+  ShieldCheck,
+  Square,
+} from "lucide-react";
 import { useState } from "react";
 import { RISK_LABEL, STAGE_LABEL } from "../../components/labels";
 import { Markdown } from "../../components/Markdown";
@@ -135,10 +144,12 @@ export function TaskDetailPane({
   task,
   items,
   pet,
+  onTrace,
 }: {
   task: Task | undefined;
   items: readonly ItemSummary[];
   pet: PetView | undefined;
+  onTrace: (taskId: string) => void;
 }) {
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -211,7 +222,7 @@ export function TaskDetailPane({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {canStopTask(task) &&
               (confirmStop ? (
                 <>
@@ -238,6 +249,10 @@ export function TaskDetailPane({
                   停止任务
                 </Button>
               ))}
+            <Button size="sm" onClick={() => onTrace(task.id)}>
+              <Activity size={13} />
+              执行追踪
+            </Button>
             <Button size="sm" onClick={() => setModalOpen(true)} title="在大窗口中阅读对话">
               <Maximize2 size={12} />
               大窗查看

@@ -44,6 +44,7 @@ import {
   setReport,
   withUntold,
 } from "./task-report.ts";
+import { TaskTrace } from "./task-trace.ts";
 import { projectName, taskTitle } from "./tasks.ts";
 import type { CoreTexts } from "./texts.ts";
 import type { TaskWorkspace } from "./workspace.ts";
@@ -97,6 +98,7 @@ export class TaskRunner {
   private readonly ops: TaskOps;
   /** Session work and teardown must finish before the same task can publish a new session. */
   private readonly turns = new Map<Following, Promise<unknown>>();
+  private readonly traces = new WeakMap<Following, TaskTrace>();
   private readonly steering = new Map<Following, Set<Promise<void>>>();
   private readonly ending = new Map<Following, Promise<void>>();
   private readonly reopening = new Map<Following, AbortController>();
@@ -191,6 +193,7 @@ export class TaskRunner {
     const { ctx } = this;
     const found = ctx.opts.profiles.find((p) => p.id === profileId);
     if (found === undefined) throw new Error(`unknown agent profile "${profileId}"`);
+    const modelStart = ctx.clock.now().getTime();
     // An agent with its own models (Antigravity, ADR 0104) takes the owner's model by name.
     const own = found.ownModels === true;
     if (!own) model = await this.configuredModel(profileId, model);
@@ -201,7 +204,8 @@ export class TaskRunner {
     }
     const sessionId = randomUUID();
     signal.throwIfAborted();
-    const workspace = await this.workspaceFor(sessionId, cwd);
+    const workspaceStart = ctx.clock.now().getTime();
+    const { workspace, degraded } = await this.workspaceFor(sessionId, cwd);
     if (signal.aborted) {
       await ctx.workspaces.remove(workspace);
       signal.throwIfAborted();
@@ -258,7 +262,11 @@ export class TaskRunner {
       this.startingTasks.set(f, launch.pending);
     }
 
+    const trace = new TaskTrace(ctx, sessionId, "startup", modelStart);
+    if (!own) trace.completed("model", modelStart, workspaceStart);
+    trace.completed("workspace", workspaceStart, Date.parse(now), degraded);
     try {
+      trace.phase("initialize");
       const connection = await this.startConnection(profile, f.cwd, signal);
       if (f.ended || signal.aborted) {
         await connection.close();
@@ -268,11 +276,16 @@ export class TaskRunner {
       f.connection = connection;
       const versionError = bridgeVersionError(profile, connection.agentVersion);
       if (versionError !== undefined) throw new Error(versionError);
+      trace.phase("newSession");
       f.agentSessionId = await connection.newSession(f.cwd, mcpServers(ctx, f, connection));
-      if (own && model !== undefined) await connection.setModel(f.agentSessionId, model);
+      if (own && model !== undefined) {
+        trace.phase("model");
+        await connection.setModel(f.agentSessionId, model);
+      }
       // A profile with a required permission mode (ZCode, ADR 0112) runs nothing before the
       // running session confirms the mode; the catch below closes the connection otherwise.
       if (profile.mode !== undefined) {
+        trace.phase("mode");
         await connection.prepareSession(
           f.agentSessionId,
           profile.mode,
@@ -282,7 +295,9 @@ export class TaskRunner {
       signal.throwIfAborted();
       if (f.ended) throw new Error(f.endedWhy ?? "task ended during startup");
       f.modeConfirmed = true;
+      trace.finish();
     } catch (error) {
+      trace.fail(error, signal.aborted || f.ended);
       ctx.mcp.revoke(sessionId);
       await f.connection?.close().catch(() => {});
       delete f.connection;
@@ -349,10 +364,16 @@ export class TaskRunner {
    * Where a new task works (ADR 0043): a copy of a git project, the folder itself, or a scratch
    * folder. A copy that cannot be made falls back to the folder itself.
    */
-  private async workspaceFor(taskId: string, cwd: string | undefined): Promise<TaskWorkspace> {
+  private async workspaceFor(
+    taskId: string,
+    cwd: string | undefined,
+  ): Promise<{ workspace: TaskWorkspace; degraded: boolean }> {
     const { ctx } = this;
     try {
-      return await ctx.workspaces.create(taskId, cwd, { inplace: ctx.opts.taskCopies === false });
+      const workspace = await ctx.workspaces.create(taskId, cwd, {
+        inplace: ctx.opts.taskCopies === false,
+      });
+      return { workspace, degraded: false };
     } catch (error) {
       ctx.store.audit("workspace.error", {
         taskId,
@@ -360,7 +381,7 @@ export class TaskRunner {
         message: (error as Error).message,
       });
       if (cwd === undefined) throw error;
-      return { kind: "inplace", cwd, project: cwd };
+      return { workspace: { kind: "inplace", cwd, project: cwd }, degraded: true };
     }
   }
 
@@ -368,10 +389,14 @@ export class TaskRunner {
   private async syncIn(f: Following): Promise<void> {
     const ws = f.workspace;
     if (ws?.kind !== "copy" || ws.root === undefined || !existsSync(ws.root)) return;
+    const trace = this.traces.get(f);
+    trace?.phase("workspace");
     try {
       await this.ctx.workspaces.beforeTurn(ws, f.task.id);
       saveTask(this.ctx, f);
+      trace?.endPhase();
     } catch (error) {
+      trace?.phaseError(error);
       this.ctx.store.audit("workspace.error", {
         taskId: f.task.id,
         step: "before-turn",
@@ -398,14 +423,18 @@ export class TaskRunner {
     const { ctx } = this;
     const ws = f.workspace;
     if (ws?.kind !== "copy" || ws.root === undefined || !existsSync(ws.root)) return [];
+    const trace = this.traces.get(f);
+    trace?.phase("sync");
     try {
       const { applied, conflicts } = await ctx.workspaces.afterTurn(ws, f.task.id);
       if (applied.length > 0 || conflicts.length > 0) {
         ctx.store.audit("workspace.synced", { taskId: f.task.id, applied, conflicts });
       }
       saveTask(ctx, f);
+      trace?.endPhase();
       return conflicts;
     } catch (error) {
+      trace?.phaseError(error);
       const message = (error as Error).message;
       ctx.store.audit("workspace.error", { taskId: f.task.id, step: "after-turn", message });
       await say(ctx, ctx.texts.workspaceSyncFailed(message), f.task.title, "error", f.task.id);
@@ -642,6 +671,13 @@ export class TaskRunner {
     const { ctx } = this;
     const crashed: string[] = [];
     const now = ctx.clock.now().toISOString();
+    if (closeStale && ctx.following.size === 0) {
+      try {
+        ctx.store.traces.interruptAll(Date.parse(now));
+      } catch {
+        // Trace recovery must never prevent recovering the actual tasks.
+      }
+    }
     for (const saved of ctx.store.tasks(limit).reverse()) {
       if (ctx.following.has(saved.task.id)) continue;
       // A saved task stays recognizable when its agent is gone (ZCode, ADR 0112): the
@@ -777,9 +813,11 @@ export class TaskRunner {
     for (const base of this.reopenCandidates(f)) {
       signal.throwIfAborted();
       let connection: AgentConnection | undefined;
+      const trace = new TaskTrace(ctx, taskId, "reopen");
       try {
         if (base.command.length === 0) throw new Error(`${base.name} is not installed`);
         const own = base.ownModels === true;
+        if (!own) trace.phase("model");
         const model = own ? f.task.model : await this.configuredModel(base.id, f.task.model);
         let profile = base;
         if (model !== undefined && !own) {
@@ -787,6 +825,7 @@ export class TaskRunner {
           profile = withModel(base, ctx.opts.agentModels.launchFor(base.id, model));
         }
         signal.throwIfAborted();
+        trace.phase("initialize");
         connection = await this.startConnection(profile, f.cwd, signal);
         signal.throwIfAborted();
         const versionError = bridgeVersionError(profile, connection.agentVersion);
@@ -800,11 +839,16 @@ export class TaskRunner {
         ) {
           let loadedOk = false;
           try {
+            trace.phase("loadSession");
             await connection.loadSession(f.agentSessionId, f.cwd, mcpServers(ctx, f, connection));
             loadedOk = true;
             // Neither a model nor a mode rejection can replace a successfully loaded session.
-            if (own && model !== undefined) await connection.setModel(f.agentSessionId, model);
+            if (own && model !== undefined) {
+              trace.phase("model");
+              await connection.setModel(f.agentSessionId, model);
+            }
             if (profile.mode !== undefined) {
+              trace.phase("mode");
               await connection.prepareSession(
                 f.agentSessionId,
                 profile.mode,
@@ -818,15 +862,21 @@ export class TaskRunner {
             // Only a known failure to load may lead to a replacement. Silence leaves the
             // outcome unknown, and a rejected initial mode means the session already opened.
             if (loadedOk || error instanceof InitialModeError || interrupted(error)) throw error;
+            trace.phaseError(error);
             // Losing the process mid-load does not tell us whether the session was missing.
             if (!connection.healthy) throw new AcpDisconnectedError();
           }
         }
         const loaded = sessionId !== undefined;
         if (sessionId === undefined) {
+          trace.phase("newSession");
           sessionId = await connection.newSession(f.cwd, mcpServers(ctx, f, connection));
-          if (own && model !== undefined) await connection.setModel(sessionId, model);
+          if (own && model !== undefined) {
+            trace.phase("model");
+            await connection.setModel(sessionId, model);
+          }
           if (profile.mode !== undefined) {
+            trace.phase("mode");
             await connection.prepareSession(sessionId, profile.mode, ctx.opts.modeConfirmTimeoutMs);
           }
         }
@@ -861,8 +911,10 @@ export class TaskRunner {
         });
         ctx.store.addTranscript(taskId, "note", ctx.texts.taskReopened(f.task.agent, loaded));
         ctx.board.changed();
+        trace.finish();
         return;
       } catch (error) {
+        trace.fail(error, signal.aborted);
         if (connection !== f.connection) {
           ctx.mcp.revoke(taskId);
           await connection?.close().catch(() => {});
@@ -1081,6 +1133,9 @@ export class TaskRunner {
     const invalidate = () => {
       if (invalidated || f.connection !== connection || f.ended) return;
       invalidated = true;
+      const trace = this.traces.get(f);
+      if (trace) trace.disconnect();
+      else new TaskTrace(ctx, sessionId, "disconnect").finish("error", "disconnected");
       f.ownerAttempt?.abort();
       delete f.modeConfirmed;
       ctx.mcp.revoke(sessionId);
@@ -1099,8 +1154,12 @@ export class TaskRunner {
     };
     f.offs = [
       connection.on("disconnect", invalidate),
+      connection.on("permissionResult", ({ requestId, outcome }) => {
+        this.traces.get(f)?.answered(requestId, outcome);
+      }),
       connection.on("permission", (request) => {
         if (request.sessionId !== agentSessionId) return;
+        this.traces.get(f)?.permission(request);
         // Some agents request permission without a preceding tool_call notification.
         f.turn.requestedPermission = true;
         ctx.watchdog.event(sessionId);
@@ -1112,6 +1171,7 @@ export class TaskRunner {
       }),
       connection.on("update", (u) => {
         if (u.sessionId !== agentSessionId) return;
+        this.traces.get(f)?.update(u);
         if (u.type === "message") {
           f.turn.text += u.text ?? "";
           f.pending = (f.pending ?? "") + (u.text ?? "");
@@ -1142,6 +1202,7 @@ export class TaskRunner {
         } else {
           ctx.watchdog.event(sessionId);
           if (u.type === "mode" && f.profile.mode !== undefined && u.modeId !== f.profile.mode) {
+            this.traces.get(f)?.finish("error", "mode-drift");
             ctx.store.audit("session.mode-drift", {
               sessionId,
               expected: f.profile.mode,
@@ -1367,7 +1428,9 @@ export class TaskRunner {
     // A switch from a running turn has no startup signal. Track its handshake too, so
     // stopping the task can cancel it even before f.connection exists.
     const fallback = new AbortController();
+    const trace = new TaskTrace(ctx, f.task.id, "fallback");
     try {
+      trace.phase("initialize");
       const pending = this.startConnection(profile, f.cwd, signal ?? fallback.signal);
       if (signal === undefined) this.starting.set(fallback, { pending, task: f });
       const connection = await pending;
@@ -1378,10 +1441,12 @@ export class TaskRunner {
       f.connection = connection;
       const versionError = bridgeVersionError(profile, connection.agentVersion);
       if (versionError !== undefined) throw new Error(versionError);
+      trace.phase("newSession");
       f.agentSessionId = await connection.newSession(f.cwd, mcpServers(ctx, f, connection));
       // A fallback-built session for a profile with a required mode confirms it too; the send
       // gate would stop otherwise (ADR 0007). `ownModels` profiles are skipped above anyway.
       if (profile.mode !== undefined) {
+        trace.phase("mode");
         await connection.prepareSession(
           f.agentSessionId,
           profile.mode,
@@ -1390,7 +1455,9 @@ export class TaskRunner {
       }
       if (this.stopping || f.ended) return original;
       f.modeConfirmed = true;
+      trace.finish();
     } catch (error) {
+      trace.fail(error, this.stopping || f.ended || signal?.aborted === true);
       ctx.mcp.revoke(f.task.id);
       await f.connection?.close().catch(() => {});
       delete f.connection;
@@ -1402,6 +1469,7 @@ export class TaskRunner {
       });
       return interrupted(error) ? { switched: false, error } : original;
     } finally {
+      trace.finish("cancelled", "stopped");
       this.starting.delete(fallback);
     }
     f.profile = profile;
@@ -1558,6 +1626,39 @@ export class TaskRunner {
     from: PromptFrom = "owner",
     ownerAttempt?: AbortController,
   ): Promise<RunResult> {
+    const trace = new TaskTrace(this.ctx, f.task.id, "turn");
+    this.traces.set(f, trace);
+    try {
+      const result = await this.executeTurn(
+        trace,
+        f,
+        text,
+        images,
+        wake,
+        trigger,
+        from,
+        ownerAttempt,
+      );
+      trace.stopReason(result.stopReason);
+      return result;
+    } catch (error) {
+      trace.fail(error, this.stopping || f.endedWhy === this.ctx.texts.endedByOwner);
+      throw error;
+    } finally {
+      if (this.traces.get(f) === trace) this.traces.delete(f);
+    }
+  }
+
+  private async executeTurn(
+    trace: TaskTrace,
+    f: Following,
+    text: string,
+    images: OwnerImage[],
+    wake: boolean,
+    trigger: MessageRef | undefined,
+    from: PromptFrom,
+    ownerAttempt?: AbortController,
+  ): Promise<RunResult> {
     const { ctx } = this;
     const sessionId = f.task.id;
     const { connection, agentSessionId } = f;
@@ -1614,11 +1715,13 @@ export class TaskRunner {
           : ctx.mcp.beginOwnerAttempt(sessionId, ownerAttempt);
       let stopReason: RunResult["stopReason"];
       try {
+        trace.phase("prompt");
         ({ stopReason } = await connection.prompt(
           agentSessionId,
           prompt,
           images.map((i) => ({ data: i.data, mimeType: i.mimeType })),
         ));
+        trace.stopReason(stopReason, true);
       } finally {
         endAttempt?.();
         if (f.ownerAttempt === ownerAttempt) delete f.ownerAttempt;
@@ -1634,11 +1737,13 @@ export class TaskRunner {
       await ctx.inbox.expireSession(sessionId, ctx.texts.turnEnded);
       const reply = f.turn.text;
       if (this.relay.current()?.taskId === sessionId) {
+        trace.phase("report");
         const whole = withUntold(f, reply);
         setReport(ctx, f, ctx.texts.relayed(firstLine(reply)));
         await say(ctx, whole.trim() === "" ? ctx.texts.noReply : whole, f.task.title);
         ctx.store.audit("relay.reply", { taskId: sessionId, stopReason });
       } else if (!this.stillRunning(f, wake)) {
+        trace.phase("report");
         // The owner already got the agent's own report of this turn when it came.
         const told = f.report !== undefined && f.notified === f.report;
         const back = await sendReport(
@@ -1659,6 +1764,7 @@ export class TaskRunner {
         );
         if (back !== undefined) this.queueSendBack(f, back.prompt);
       }
+      trace.endPhase();
       await this.tellConflicts(f, conflicts);
       // Pull requests the agent opened or wrote on are looked at (ADR 0047).
       ctx
@@ -1668,6 +1774,7 @@ export class TaskRunner {
     } catch (error) {
       // Ending a task closes its agent, which fails the running turn; report why it ended, not
       // the agent's exit.
+      trace.fail(error, this.stopping || f.endedWhy === ctx.texts.endedByOwner);
       const message = f.endedWhy ?? (error as Error).message;
       ctx.watchdog.turnEnded(sessionId);
       flushReply(ctx, f);

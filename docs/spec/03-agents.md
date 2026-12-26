@@ -7,7 +7,8 @@ Applied ADRs: [0015](../adr/0015-acp-is-the-only-runtime-protocol.md),
 [0126](../adr/0126-oh-my-pi.md),
 [0140](../adr/0140-check-qwen-codes-initial-approval-mode.md),
 [0141](../adr/0141-limit-acp-session-setup.md),
-[0142](../adr/0142-manage-the-acp-process-tree.md).
+[0142](../adr/0142-manage-the-acp-process-tree.md),
+[0143](../adr/0143-trace-task-execution.md).
 
 AgentHerd reaches agents in two ways, from one rule set. Only the ACP runtime is built; rule export
 is put off ([§2](#2-rule-export)):
@@ -77,6 +78,7 @@ add any ACP command. Claude Code's CLI may not be redistributed, so it is not in
 | `initialize` → `agentCapabilities` | Stored per profile. The UI hides actions the agent does not support. The connection exposes the negotiated `protocolVersion` separately from the agent release for [compatibility checks](../acp-compatibility.md). |
 | `session/new` (with `cwd`, `mcpServers`), `session/prompt` | Start a task (the Herder's `session_start`). `mcpServers` carries the stdio server `agentherd` with `herd_report` ([09-agent-tools.md](09-agent-tools.md)); `session/load` carries it too |
 | `session/update` notifications (message chunks, tool calls, plan) | Session state, progress messages, loop detection |
+| `session/update` with `usage_update` | Current context occupancy and optional cumulative session cost for the [task trace](#task-traces) |
 | `session/request_permission` (tool call + options) | An item that needs a decision ([04-herder.md](04-herder.md)) |
 | Answer with the selected `optionId`, or `cancelled` | Apply the decision. `allow` / `deny` map to the agent's `allow_once` / `reject_once` options; "Always do this" creates an AgentHerd rule, never the agent's `allow_always` |
 | End of `session/prompt` with a stop reason | `turn.stopped`; without a `herd_report`, the last message is the fallback report |
@@ -128,6 +130,33 @@ which request timed out. The audit entry `task.acp-timeout` records the task id,
 AgentHerd does not switch agents or models, create a replacement session or replay history
 after a startup timeout. The owner can retry. An explicit cancellation, such as quitting
 the app during startup, does not count as a timeout.
+
+### Task traces
+
+The task ID ties together startup, reopening, fallback, turns and connection loss
+([ADR 0143](../adr/0143-trace-task-execution.md)). Setup records workspace preparation,
+model selection, initialization, session creation or loading and mode checks as applicable.
+A setup timeout records the failed phase even if no turn started.
+
+A turn can include workspace sync, the prompt, tools, approvals and reporting.
+`firstOutput` measures time from the prompt to the first nonempty agent message.
+An approval runs until the permission request is answered. It belongs to the matching
+active tool when present, otherwise to the current phase. Phases can overlap their
+children, so adding their durations would count some time twice.
+
+Span states are `running`, `ok`, `error`, `cancelled`, `denied` and `interrupted`.
+A denied approval can belong to a successful turn. A full host restart marks stale
+spans `interrupted` with reason `restart` and leaves their duration unknown.
+Spans from a live one-off process stay open, as do those whose writer the host cannot check.
+Trace failures never grant permission or change task recovery.
+
+During a prompt or report, a valid `usage_update` replaces the turn's context snapshot.
+`used` is the number of tokens currently in context and `size` is the window capacity.
+Repeated snapshots do not add to either figure. A valid cost is cumulative for that
+session. A new snapshot without cost leaves the amount unknown. The
+[overview](02-architecture.md#4-local-api) groups the latest reported amounts by currency.
+Earlier sessions and unreported usage can be missing, so these figures cannot determine
+the provider's bill.
 
 ### Pi
 
