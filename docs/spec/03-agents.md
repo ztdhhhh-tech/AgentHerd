@@ -5,7 +5,8 @@ Applied ADRs: [0015](../adr/0015-acp-is-the-only-runtime-protocol.md),
 [0112](../adr/0112-zcode-the-owners-own-account-behind-zcode-acp.md),
 [0125](../adr/0125-qwen-code-the-owners-own-install.md),
 [0126](../adr/0126-oh-my-pi.md),
-[0140](../adr/0140-check-qwen-codes-initial-approval-mode.md).
+[0140](../adr/0140-check-qwen-codes-initial-approval-mode.md),
+[0141](../adr/0141-limit-acp-session-setup.md).
 
 AgentHerd reaches agents in two ways, from one rule set. Only the ACP runtime is built; rule export
 is put off ([§2](#2-rule-export)):
@@ -103,6 +104,30 @@ model its account gives, a model the owner names is set in the session by its ow
 Herder only ever starts it on request — never as an automatic pick, not even when it is the only
 installed agent.
 
+### ACP startup timeouts
+
+Each setup request has its own deadline ([ADR 0141](../adr/0141-limit-acp-session-setup.md)).
+The same limits apply when reopening a task or starting a fallback agent.
+
+| Request | Default limit |
+| --- | --- |
+| `initialize` | 30 s |
+| `session/new` | 60 s |
+| `session/load` | 60 s |
+| `session/set_config_option` to choose a model | 30 s |
+| `session/set_mode` | 30 s for the reply and the mode confirmation together |
+
+The Agent page's 验证 check also has a 60 s total limit. At the first deadline the check
+stops and names the active request. Setup deadlines do not limit `session/prompt`,
+model inference or the time the owner takes to answer an approval.
+
+On timeout the client cancels pending permission requests, closes the ACP connection
+and asks the OS to stop the agent. AgentHerd marks the task as failed and tells the owner
+which request timed out. The audit entry `task.acp-timeout` records the task id, stage and limit in ms.
+AgentHerd does not switch agents or models, create a replacement session or replay history
+after a startup timeout. The owner can retry. An explicit cancellation, such as quitting
+the app during startup, does not count as a timeout.
+
 ### Pi
 
 Pi has no native ACP or MCP client and never asks before a tool call. AgentHerd's bridge
@@ -167,8 +192,9 @@ On Windows, when OpenAI's Codex (ChatGPT) desktop app is installed (package fold
 Codex runs with `CODEX_PATH` naming that CLI. An owner's own `CODEX_PATH` wins.
 
 A task runs with a model from the owner's list: the Herder picks it and the agent gets it through
-env (Pi, Codex; see [ADR 0025](../adr/0025-herder-picks-model-per-task.md)). When Codex does not
-start or its first turn breaks before acting, the task moves to Pi with the same model.
+env (Pi, Codex; see [ADR 0025](../adr/0025-herder-picks-model-per-task.md)). When Codex fails
+to start or its first turn breaks before acting, the task moves to Pi with the same model,
+except for [ACP startup timeouts](#acp-startup-timeouts).
 Codex can run GPT models on any OpenAI-style service and every model of the owner's own
 OpenAI-compatible services (relays usually offer the Responses API for all their models); other
 built-in providers without Responses stay with Pi ([ADR 0044](../adr/0044-codex-runs-relay-models.md),
@@ -203,8 +229,8 @@ a claude.ai login ([ADR 0069](../adr/0069-claude-code-the-owners-own-or-download
 - **Asking.** `CLAUDE_CONFIG_DIR=<home>/run/claude` holds a `settings.json` with
   `permissions.defaultMode: "default"` and auto mode off, so every edit and command asks the owner
   through AgentHerd; the owner's own `~/.claude` is not used.
-- When it does not start or its first turn breaks before acting, the task moves to Pi with the same
-  model.
+- When startup fails or the first turn breaks before acting, the task moves to Pi with the same
+  model, except for [ACP startup timeouts](#acp-startup-timeouts).
 
 ### ZCode
 
@@ -291,9 +317,9 @@ writes nothing in the owner's `~/.qwen`.
   replace `modes.currentModeId`. A missing, malformed, ambiguous or mismatched mode report
   stops the task. The error omits the values the agent returned. AgentHerd sends no
   `session/set_mode` and does not monitor later mode changes.
-- **Recovery.** If the agent cannot load the saved session, AgentHerd can open a replacement.
-  It replays history only after the replacement passes the same check. If the load succeeds
-  but the mode check fails, recovery stops without a replacement or replay.
+- **Recovery.** An explicit load failure can lead to a replacement session. It must pass the
+  same check before history replay. A load timeout or a failed mode check after a successful
+  load stops recovery without a replacement or replay.
 - **Answers.** AgentHerd answers by option kind: an allowed step gets `proceed_once` and a denied
   one gets `cancel`. The two `proceed_always_*` options are never picked. A request that no guard
   and no rule matches is approved without a card outside observe mode, as for every agent; a mass
@@ -467,6 +493,10 @@ every `session/load` (a replacement session is then prepared instead).
 and `session/load` respectively (ADR 0140). Loading still requires `load_session: true`.
 `config_mode: <id>` independently sets the mode in `configOptions` for both replies.
 With `new_mode` or `config_mode`, the mock logs `new <sessionId>` when it creates a session.
+
+`hang_on` leaves one method unanswered while the mock process stays alive. It accepts
+`initialize`, `session/new`, `session/load` (with `load_session: true`) or `session/set_config_option`.
+Use `set_mode: hang` to stall a mode change.
 
 Because it speaks real ACP, E2E tests run the same client code as real agents. It is the main
 tool for development, because Claude Code and Codex cannot run on the development machine

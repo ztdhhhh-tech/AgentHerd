@@ -9,6 +9,9 @@ export {
   quoteCmdArg,
 } from "./command.ts";
 export {
+  ACP_STARTUP_TIMEOUTS,
+  type AcpStartupTimeouts,
+  AcpTimeoutError,
   type AgentConnection,
   AgentSpawnError,
   CLOSE_GRACE_MS,

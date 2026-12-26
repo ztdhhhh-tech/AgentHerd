@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AcpTimeoutError,
   type AgentConnection,
   AgentSpawnError,
   InitialModeError,
@@ -112,32 +113,48 @@ export async function verifyProfile(
   });
   try {
     const timeoutMs = opts.timeoutMs ?? VERIFY_TIMEOUT_MS;
+    // The check has one total budget, even when each ACP request has its own deadline.
+    let stage = "initialize";
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
-        reject(new Error(`no answer within ${Math.round(timeoutMs / 1000)} s`));
+        const limit = timeoutMs % 1000 === 0 ? `${timeoutMs / 1000} s` : `${timeoutMs} ms`;
+        reject(new Error(`no answer within ${limit} (ACP ${stage})`));
         abort.abort();
       }, timeoutMs);
     });
-    const starting = (opts.start ?? startAgent)(profile, { cwd: dir, signal: abort.signal });
-    starting.catch(() => {});
+    const starting = (opts.start ?? startAgent)(profile, { cwd: dir, signal: abort.signal }).then(
+      (agent) => {
+        // A connection that lost the race never reaches the finally block below.
+        if (abort.signal.aborted) void agent.close().catch(() => {});
+        return agent;
+      },
+    );
     connection = await Promise.race([starting, timeout]);
     // Check before even creating a session, just as in a real task.
     const versionError = bridgeVersionError(profile, connection.agentVersion);
     if (versionError !== undefined)
       return result({ failure: "version", error: sanitize(versionError) });
+    stage = "session/new";
     const sessionId = await Promise.race([connection.newSession(dir), timeout]);
     // A profile with a required permission mode (ZCode, ADR 0112) is only verified through the
     // same preparation a task uses: set the mode and wait for the session's own confirmation.
     // This is also where a missing backend or an unusable sign-in shows, because the bridge
     // starts the backend session on this call.
     if (profile.mode !== undefined) {
+      stage = "session/set_mode";
       await Promise.race([connection.prepareSession(sessionId, profile.mode), timeout]);
     }
     return result({ ok: true });
   } catch (error) {
-    // The mode check has a definitive reason. Do not append agent output or infer a login error.
-    if (error instanceof InitialModeError) return result({ error: sanitize(error.message) });
     const message = error instanceof Error ? error.message : String(error);
+    // A check timeout or mode failure is definitive. Do not infer login trouble from stderr.
+    if (
+      abort.signal.aborted ||
+      error instanceof AcpTimeoutError ||
+      error instanceof InitialModeError
+    ) {
+      return result({ error: sanitize(message) });
+    }
     const stderr = connection?.stderr().slice(-5).join("\n") ?? "";
     const detail = stripAnsi(
       stderr === "" || message.includes(stderr) ? message : `${message}\n${stderr}`,

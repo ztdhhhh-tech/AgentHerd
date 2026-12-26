@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentConnection } from "@agentherd/acp-client";
+import { AcpTimeoutError, type AgentConnection } from "@agentherd/acp-client";
 import { FakeChannel } from "@agentherd/channel-fake";
 import { type AgentProfile, ZCODE_BRIDGE_MIN_VERSION } from "@agentherd/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -588,7 +588,71 @@ describe("verifyProfile", () => {
       },
       { timeoutMs: 300 },
     );
-    expect(check).toMatchObject({ ok: false, error: expect.stringMatching(/no answer within/) });
+    expect(check).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/no answer within.*initialize/),
+    });
+  });
+
+  it("keeps an earlier ACP timeout separate from login diagnostics", async () => {
+    const { connection, start } = stubCheckConnection(ZCODE_BRIDGE_MIN_VERSION, [
+      "login required: unrelated diagnostic",
+    ]);
+    const timeout = new AcpTimeoutError("session/new", 250);
+    connection.newSession.mockRejectedValueOnce(timeout);
+    expect(await verifyProfile(zcodeCheckProfile, { start })).toMatchObject({
+      ok: false,
+      needsLogin: false,
+      error: timeout.message,
+    });
+    expect(connection.prepareSession).not.toHaveBeenCalled();
+    expect(connection.close).toHaveBeenCalledOnce();
+  });
+
+  it.each(["session/new", "session/set_mode"])(
+    "keeps the original verification deadline while waiting for %s",
+    async (stage) => {
+      const { connection, start } = stubCheckConnection(ZCODE_BRIDGE_MIN_VERSION, [
+        "login required: unrelated diagnostic",
+      ]);
+      const pending = new Promise<never>(() => {});
+      if (stage === "session/new") connection.newSession.mockReturnValueOnce(pending);
+      else connection.prepareSession.mockReturnValueOnce(pending);
+      vi.useFakeTimers();
+      try {
+        const check = verifyProfile(zcodeCheckProfile, {
+          start: () => new Promise((resolve) => setTimeout(() => resolve(start()), 40)),
+          timeoutMs: 50,
+        });
+        await vi.advanceTimersByTimeAsync(50);
+        expect(connection.close).toHaveBeenCalledOnce();
+        expect(await check).toMatchObject({
+          ok: false,
+          needsLogin: false,
+          error: `no answer within 50 ms (ACP ${stage})`,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("closes a connection that arrives after the check expired", async () => {
+    const { connection, start } = stubCheckConnection(ZCODE_BRIDGE_MIN_VERSION);
+    vi.useFakeTimers();
+    try {
+      const check = verifyProfile(zcodeCheckProfile, {
+        start: () => new Promise((resolve) => setTimeout(() => resolve(start()), 100)),
+        timeoutMs: 50,
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(await check).toMatchObject({ ok: false, needsLogin: false });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(connection.newSession).not.toHaveBeenCalled();
+      expect(connection.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("verifies a profile with a required mode through the same preparation (ADR 0112)", async () => {

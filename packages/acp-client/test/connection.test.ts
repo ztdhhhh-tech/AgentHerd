@@ -343,6 +343,121 @@ function alive(pid: number): boolean {
   }
 }
 
+describe("ACP startup deadlines", () => {
+  it("bounds initialize before a connection exists and reaps the child", async () => {
+    const pidFile = join(mkdtempSync(join(tmpdir(), "acp-init-")), "pid");
+    // Exit on our own if a regression leaves the connection open.
+    const server = `
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      process.stdin.resume();
+      setTimeout(() => {
+        require("node:fs").appendFileSync(${JSON.stringify(pidFile)}, " self-exit");
+        process.exit(1);
+      }, 4000);
+    `;
+    const p = { ...profile("turns: []"), command: [process.execPath, "-e", server] };
+    await expect(startAgent(p, { cwd: dir, timeouts: { initialize: 1000 } })).rejects.toMatchObject(
+      {
+        name: "AcpTimeoutError",
+        stage: "initialize",
+        timeoutMs: 1000,
+      },
+    );
+    const recorded = readFileSync(pidFile, "utf8");
+    expect(recorded).toMatch(/^\d+$/);
+    expect(alive(Number(recorded))).toBe(false);
+  });
+
+  it.each([
+    { key: "newSession", stage: "session/new" },
+    { key: "loadSession", stage: "session/load" },
+    { key: "setModel", stage: "session/set_config_option" },
+  ] as const)("ends the connection when $stage does not answer", async ({ key, stage }) => {
+    const p = profile(`load_session: true\nhang_on: ${stage}\nturns: []`);
+    const conn = await startAgent(p, { cwd: dir, timeouts: { [key]: 250 } });
+    open.push(conn);
+    const exit = vi.fn();
+    conn.on("exit", exit);
+    const run = async () => {
+      if (key === "loadSession") return conn.loadSession("saved", dir);
+      const id = await conn.newSession(dir);
+      if (key === "setModel") await conn.setModel(id, "test-model");
+    };
+    await expect(run()).rejects.toMatchObject({ name: "AcpTimeoutError", stage, timeoutMs: 250 });
+    await expect.poll(() => exit.mock.calls.length, { timeout: 2000 }).toBe(1);
+    expect(conn.stderr().join("\n")).toContain(`hang ${stage}`);
+    await expect(conn.prompt("saved", "too late")).rejects.toThrow();
+    await Promise.all([conn.close(), conn.close()]);
+    expect(exit).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not charge an explicit refusal's exit diagnostics to the model deadline", async () => {
+    const p = profile("reject_model: true\nturns: []");
+    const conn = await startAgent(p, { cwd: dir, timeouts: { setModel: 250 } });
+    open.push(conn);
+    const id = await conn.newSession(dir);
+    await expect(conn.setModel(id, "missing")).rejects.toThrow(/config refused: no model missing/);
+    await expect(conn.newSession(dir)).resolves.toBeDefined();
+  });
+
+  it("cancels pending permissions and ignores a late session reply on timeout", async () => {
+    const p = wireProfile(
+      `
+      if (method === "session/new") {
+        process.stderr.write("unrelated diagnostic\\n");
+        send({ id: 99, method: "session/request_permission", params: {
+          sessionId: "s",
+          toolCall: { toolCallId: "edit", title: "Edit a file", kind: "edit" },
+          options: [{ optionId: "once", kind: "allow_once", name: "Once" }],
+        } });
+        setTimeout(() => reply(id, { sessionId: "s" }), 600);
+      }
+    `,
+      "mock",
+    );
+    const conn = await startAgent(p, { cwd: dir, timeouts: { newSession: 250 } });
+    open.push(conn);
+    const requests: PermissionRequest[] = [];
+    conn.on("permission", (request) => requests.push(request));
+    await expect(conn.newSession(dir)).rejects.toMatchObject({
+      message: "ACP session/new timed out after 250 ms",
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.answered).toBe(true);
+    expect(requests[0]?.respond({ kind: "allow" })).toBe(false);
+  });
+
+  it("rejects invalid timeout overrides before starting the agent", async () => {
+    for (const newSession of [0, -1, Infinity, Number.NaN, 2 ** 31]) {
+      await expect(
+        startAgent(profile("turns: []"), { cwd: dir, timeouts: { newSession } }),
+      ).rejects.toThrow(/Invalid ACP timeout for newSession/);
+    }
+  });
+
+  it("does not send a mode change with an invalid deadline", async () => {
+    const { conn, sessionId } = await start("set_mode: confirm\nturns: []\n");
+    await expect(conn.prepareSession(sessionId, "guarded", 2 ** 31)).rejects.toThrow(RangeError);
+    expect(conn.sessionMode(sessionId)).toBeUndefined();
+  });
+
+  it("starts a fresh clock for each stage and leaves long turns alone", async () => {
+    const p = wireProfile(
+      `
+      if (method === "session/new") return setTimeout(() => reply(id, { sessionId: "s" }), 200);
+      if (method === "session/set_config_option") return setTimeout(() => reply(id, {}), 200);
+      if (method === "session/prompt") return setTimeout(() => reply(id, { stopReason: "end_turn" }), 450);
+    `,
+      "mock",
+    );
+    const conn = await startAgent(p, { cwd: dir, timeouts: { newSession: 350, setModel: 350 } });
+    open.push(conn);
+    const id = await conn.newSession(dir);
+    await conn.setModel(id, "sample");
+    await expect(conn.prompt(id, "go")).resolves.toEqual({ stopReason: "end_turn" });
+  });
+});
+
 describe("startAgent with an agent that ignores SIGTERM", () => {
   it("kills it with SIGKILL after a failed initialize", async () => {
     const pidFile = join(mkdtempSync(join(tmpdir(), "stubborn-")), "pid");
@@ -367,8 +482,7 @@ describe("startAgent with an agent that ignores SIGTERM", () => {
     await expect(startAgent(profile, { cwd: tmpdir() })).rejects.toThrow(/boom/);
     const pid = Number(readFileSync(pidFile, "utf8"));
     expect(alive(pid)).toBe(true);
-    await new Promise((r) => setTimeout(r, CLOSE_GRACE_MS + 500));
-    expect(alive(pid)).toBe(false);
+    await expect.poll(() => alive(pid), { timeout: CLOSE_GRACE_MS + 3000 }).toBe(false);
   }, 10_000);
 
   it("kills it when the abort signal fires", async () => {
@@ -385,9 +499,11 @@ describe("startAgent with an agent that ignores SIGTERM", () => {
     };
     const abort = new AbortController();
     setTimeout(() => abort.abort(), 200);
-    // Windows has no signals: taskkill ends the process tree with exit code 1.
+    // taskkill returns code 1 for the child. A restricted Windows host uses child.kill instead.
     await expect(startAgent(profile, { cwd: tmpdir(), signal: abort.signal })).rejects.toThrow(
-      process.platform === "win32" ? /exited \(code 1, signal null\)/ : /signal SIGKILL/,
+      process.platform === "win32"
+        ? /exited \(code 1, signal null\)|signal SIGKILL/
+        : /signal SIGKILL/,
     );
   });
 });

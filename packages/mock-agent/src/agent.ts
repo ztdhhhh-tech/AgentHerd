@@ -163,6 +163,11 @@ export function createMockAgent(script: Script, options: MockAgentOptions = {}):
   const sessions = new Map<string, SessionState>();
   let nextSession = 1;
 
+  function hang(method: NonNullable<Script["hangOn"]>): Promise<never> {
+    log(`hang ${method}`);
+    return new Promise<never>(() => {});
+  }
+
   async function play(
     client: AgentContext,
     sessionId: string,
@@ -295,25 +300,29 @@ export function createMockAgent(script: Script, options: MockAgentOptions = {}):
   }
 
   return agent({ name: script.name })
-    .onRequest(methods.agent.initialize, () => ({
-      protocolVersion: PROTOCOL_VERSION,
-      agentCapabilities: {
-        loadSession: script.loadSession === true,
-        ...(script.steer === true || script.notes === true
-          ? {
-              _meta: {
-                agentherd: {
-                  ...(script.steer === true ? { steer: true } : {}),
-                  ...(script.notes === true ? { permissionNote: true } : {}),
+    .onRequest(methods.agent.initialize, () => {
+      if (script.hangOn === "initialize") return hang(script.hangOn);
+      return {
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: {
+          loadSession: script.loadSession === true,
+          ...(script.steer === true || script.notes === true
+            ? {
+                _meta: {
+                  agentherd: {
+                    ...(script.steer === true ? { steer: true } : {}),
+                    ...(script.notes === true ? { permissionNote: true } : {}),
+                  },
                 },
-              },
-            }
-          : {}),
-      },
-      agentInfo: { name: script.name, version: script.agentVersion ?? "0.0.0" },
-      authMethods: [],
-    }))
+              }
+            : {}),
+        },
+        agentInfo: { name: script.name, version: script.agentVersion ?? "0.0.0" },
+        authMethods: [],
+      };
+    })
     .onRequest(methods.agent.session.new, async ({ params, client }) => {
+      if (script.hangOn === "session/new") return hang(script.hangOn);
       const sessionId = `mock-${nextSession++}`;
       if (script.newMode !== undefined || script.configMode !== undefined) log(`new ${sessionId}`);
       const mcpServers = stdioServers(params.mcpServers, log);
@@ -345,6 +354,7 @@ export function createMockAgent(script: Script, options: MockAgentOptions = {}):
     })
     .onRequest(methods.agent.session.load, ({ params }) => {
       if (script.loadSession !== true) throw new Error("session/load is not supported");
+      if (script.hangOn === "session/load") return hang(script.hangOn);
       if (script.failLoad === true) {
         log(`load refused: ${String(params.sessionId)}`);
         throw new Error("saved session is gone");
@@ -355,6 +365,7 @@ export function createMockAgent(script: Script, options: MockAgentOptions = {}):
       return sessionModes(script.loadMode, script.configMode);
     })
     .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
+      if (script.hangOn === "session/set_config_option") return hang(script.hangOn);
       // Like Antigravity (ADR 0104): the session's model is picked by the agent's own name.
       const value = String((params as { value?: unknown }).value);
       if (script.rejectModel === true) {

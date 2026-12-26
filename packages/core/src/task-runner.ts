@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
+  AcpTimeoutError,
   type AgentConnection,
   InitialModeError,
   type StdioMcpServer,
@@ -93,7 +94,7 @@ export class TaskRunner {
   private readonly turns = new Map<Following, Promise<unknown>>();
   private readonly steering = new Map<Following, Set<Promise<void>>>();
   private readonly ending = new Map<Following, Promise<void>>();
-  private readonly reopening = new Map<AbortController, Promise<void>>();
+  private readonly reopening = new Map<Following, AbortController>();
   private readonly starting = new Map<
     AbortController,
     { pending: Promise<unknown>; task?: Following }
@@ -105,6 +106,26 @@ export class TaskRunner {
     this.ctx = ctx;
     this.relay = relay;
     this.ops = ops;
+  }
+
+  private startConnection(profile: AgentProfile, cwd: string, signal: AbortSignal) {
+    const timeouts = this.ctx.opts.acpTimeouts;
+    return startAgent(profile, { cwd, signal, ...(timeouts === undefined ? {} : { timeouts }) });
+  }
+
+  /** A saved task can still carry a successful report from its previous turn. */
+  private startupTimedOut(f: Following, error: AcpTimeoutError): void {
+    f.failed = true;
+    f.finished = false;
+    delete f.report;
+    // The owner stopped the previous attempt. This attempt failed during recovery.
+    if (f.endedWhy === this.ctx.texts.endedByOwner) f.endedWhy = this.ctx.texts.agentCouldNotStart;
+    f.task.stage = "failed";
+    this.ctx.store.audit("task.acp-timeout", {
+      taskId: f.task.id,
+      stage: error.stage,
+      timeoutMs: error.timeoutMs,
+    });
   }
 
   /**
@@ -229,7 +250,7 @@ export class TaskRunner {
     }
 
     try {
-      const connection = await startAgent(profile, { cwd: f.cwd, signal });
+      const connection = await this.startConnection(profile, f.cwd, signal);
       if (f.ended || signal.aborted) {
         await connection.close();
         signal.throwIfAborted();
@@ -253,22 +274,25 @@ export class TaskRunner {
       if (f.ended) throw new Error(f.endedWhy ?? "task ended during startup");
       f.modeConfirmed = true;
     } catch (error) {
-      const message = (error as Error).message;
       ctx.mcp.revoke(sessionId);
       await f.connection?.close().catch(() => {});
       delete f.connection;
       signal.throwIfAborted();
       if (f.ended) throw error;
-      if (await this.switchModel(f, message, signal)) {
+      const retry = await this.switchModel(f, error, signal);
+      if (retry.switched) {
         this.started(f, model);
         return { taskId: sessionId, turn: this.firstPrompt(f, prompt, images, from) };
       }
       signal.throwIfAborted();
+      const failure = retry.error;
+      if (failure instanceof AcpTimeoutError) this.startupTimedOut(f, failure);
+      const message = failure.message;
       setReport(ctx, f, ctx.texts.couldNotStart(message));
       ctx.registry.set(sessionId, "error");
       await sendReport(ctx, f, ctx.texts.couldNotStartBody(message), null);
       await this.ops.endTask(sessionId, ctx.texts.agentCouldNotStart);
-      throw error;
+      throw failure;
     }
     this.listen(f, f.connection, f.agentSessionId);
     this.started(f, model);
@@ -495,11 +519,11 @@ export class TaskRunner {
     if (f.ended && f.reopening === undefined) {
       const abort = new AbortController();
       const reopening = this.reopenAfterEnd(f, abort.signal).finally(() => {
-        this.reopening.delete(abort);
+        this.reopening.delete(f);
         delete f.reopening;
       });
       f.reopening = reopening;
-      this.reopening.set(abort, reopening);
+      this.reopening.set(f, abort);
     }
     const queue = (): Promise<RunResult> => {
       if (this.stopping) return Promise.reject(new Error("AgentHerd is stopping"));
@@ -726,6 +750,7 @@ export class TaskRunner {
     const { ctx } = this;
     const taskId = f.task.id;
     const errors: string[] = [];
+    let timeout: AcpTimeoutError | undefined;
     if (f.workspace !== undefined) {
       // A fresh copy of the project as it is now, in the same folder as before (ADR 0043).
       try {
@@ -753,7 +778,7 @@ export class TaskRunner {
           profile = withModel(base, ctx.opts.agentModels.launchFor(base.id, model));
         }
         signal.throwIfAborted();
-        connection = await startAgent(profile, { cwd: f.cwd, signal });
+        connection = await this.startConnection(profile, f.cwd, signal);
         signal.throwIfAborted();
         const versionError = bridgeVersionError(profile, connection.agentVersion);
         if (versionError !== undefined) throw new Error(versionError);
@@ -781,8 +806,10 @@ export class TaskRunner {
           } catch (error) {
             signal.throwIfAborted();
             ctx.store.audit("task.load-failed", { taskId, message: (error as Error).message });
-            // A rejected initial mode means load succeeded. Never replay in a fresh session.
-            if (loadedOk || error instanceof InitialModeError) throw error;
+            // Only a known failure to load may lead to a replacement. Silence leaves the
+            // outcome unknown, and a rejected initial mode means the session already opened.
+            if (loadedOk || error instanceof InitialModeError || error instanceof AcpTimeoutError)
+              throw error;
           }
         }
         const loaded = sessionId !== undefined;
@@ -831,15 +858,21 @@ export class TaskRunner {
           await connection?.close().catch(() => {});
         }
         signal.throwIfAborted();
+        if (error instanceof AcpTimeoutError) {
+          // Do not let another candidate receive this conversation after a timeout.
+          this.startupTimedOut(f, error);
+          timeout = error;
+          break;
+        }
         errors.push(`${base.name}: ${(error as Error).message}`);
       }
     }
     signal.throwIfAborted();
-    const message = errors.join("\n") || "no agent is installed";
+    const message = timeout?.message ?? (errors.join("\n") || "no agent is installed");
     ctx.store.audit("task.reopen-failed", { taskId, message });
     setReport(ctx, f, ctx.texts.couldNotStart(message));
     await sendReport(ctx, f, ctx.texts.couldNotStartBody(message), null);
-    throw new Error(message);
+    throw timeout ?? new Error(message);
   }
 
   /** Cancels the current turn of a task, then sends the text as the next prompt. */
@@ -942,6 +975,12 @@ export class TaskRunner {
     const { ctx } = this;
     const f = ctx.following.get(taskId);
     if (f === undefined) throw new Error(`no task ${taskId}`);
+    // During recovery the old task is still ended and the new connection is not published.
+    // endTask alone would leave the pending continuation free to dispatch.
+    if (f.ended && f.reopening !== undefined) {
+      this.reopening.get(f)?.abort(new Error(why));
+      await f.reopening.catch(() => {});
+    }
     await this.endTask(taskId, why);
     if (f.task.stage !== "needs-owner" && f.task.stage !== "stuck") return;
     delete f.report;
@@ -1144,14 +1183,14 @@ export class TaskRunner {
   stopDispatch(): void {
     this.stopping = true;
     for (const following of this.ctx.following.values()) following.ownerAttempt?.abort();
-    for (const abort of this.reopening.keys()) abort.abort(new Error("AgentHerd is stopping"));
+    for (const abort of this.reopening.values()) abort.abort(new Error("AgentHerd is stopping"));
     for (const abort of this.starting.keys()) abort.abort(new Error("AgentHerd is stopping"));
   }
 
   async settleLaunches(): Promise<void> {
     await Promise.allSettled([
       ...[...this.starting.values()].map((launch) => launch.pending),
-      ...this.reopening.values(),
+      ...Array.from(this.reopening.keys(), (f) => f.reopening),
     ]);
   }
 
@@ -1233,38 +1272,49 @@ export class TaskRunner {
 
   /**
    * When the task's model broke its first turn (or its agent did not start) before any text or
-   * tool call, restarts on the next agent and model that answers (ADR 0030, 0031). False when the
-   * task keeps failing.
+   * tool call, restarts on the next agent and model that answers (ADR 0030, 0031).
+   * A setup timeout stops dispatch and remains the reason reported to the owner.
    */
-  private async switchModel(f: Following, why: string, signal?: AbortSignal): Promise<boolean> {
+  private async switchModel(
+    f: Following,
+    failure: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ switched: true } | { switched: false; error: Error }> {
+    const original = {
+      switched: false,
+      error: failure instanceof Error ? failure : new Error("agent failed"),
+    } as const;
+    if (failure instanceof AcpTimeoutError) return original;
+    const why = original.error.message;
     const { ctx } = this;
     const models = ctx.opts.agentModels;
     const failed = f.task.model;
     if (models?.next === undefined || failed === undefined || f.endedWhy !== undefined)
-      return false;
+      return original;
     // Its models are not in AgentHerd's list (ADR 0104): nothing to switch to.
-    if (f.profile.ownModels === true || requiresOwnerRequest(f.profile.id)) return false;
-    if ((f.turnsEnded ?? 0) > 0 || f.turn.text.trim() !== "" || f.turn.toolCalls > 0) return false;
+    if (f.profile.ownModels === true || requiresOwnerRequest(f.profile.id)) return original;
+    if ((f.turnsEnded ?? 0) > 0 || f.turn.text.trim() !== "" || f.turn.toolCalls > 0)
+      return original;
     const tried = f.triedModels ?? [];
     if (!tried.includes(failed)) tried.push(failed);
     f.triedModels = tried;
     f.switches = (f.switches ?? 0) + 1;
-    if (f.switches > MAX_MODEL_SWITCHES) return false;
+    if (f.switches > MAX_MODEL_SWITCHES) return original;
     const fromLabel = f.task.agent;
     let ref: string;
     let profile: AgentProfile;
     try {
       const next = await models.next(f.profile.id, failed, tried);
-      if (next === undefined) return false;
+      if (next === undefined) return original;
       const base = ctx.opts.profiles.find((p) => p.id === next.profileId);
       if (base === undefined || base.ownModels === true || requiresOwnerRequest(base.id))
-        return false;
+        return original;
       ref = (await this.configuredModel(base.id, next.model)) as string;
       profile = withModel(base, models.launchFor(base.id, ref));
     } catch {
-      return false;
+      return original;
     }
-    if (this.stopping || f.ended) return false;
+    if (this.stopping || f.ended) return original;
     for (const off of f.offs) off();
     f.offs = [];
     const old = f.connection;
@@ -1272,15 +1322,17 @@ export class TaskRunner {
     delete f.modeConfirmed;
     ctx.mcp.revoke(f.task.id);
     await old?.close();
-    if (this.stopping || f.ended) return false;
+    if (this.stopping || f.ended) return original;
+    // A switch from a running turn has no startup signal. Track its handshake too, so
+    // stopping the task can cancel it even before f.connection exists.
+    const fallback = new AbortController();
     try {
-      const connection = await startAgent(profile, {
-        cwd: f.cwd,
-        ...(signal === undefined ? {} : { signal }),
-      });
+      const pending = this.startConnection(profile, f.cwd, signal ?? fallback.signal);
+      if (signal === undefined) this.starting.set(fallback, { pending, task: f });
+      const connection = await pending;
       if (this.stopping || f.ended) {
         await connection.close();
-        return false;
+        return original;
       }
       f.connection = connection;
       const versionError = bridgeVersionError(profile, connection.agentVersion);
@@ -1295,18 +1347,21 @@ export class TaskRunner {
           ctx.opts.modeConfirmTimeoutMs,
         );
       }
-      if (this.stopping || f.ended) return false;
+      if (this.stopping || f.ended) return original;
       f.modeConfirmed = true;
     } catch (error) {
       ctx.mcp.revoke(f.task.id);
       await f.connection?.close().catch(() => {});
       delete f.connection;
+      if (this.stopping || f.ended) return original;
       ctx.store.audit("task.model-switch-failed", {
         taskId: f.task.id,
         to: ref,
         message: (error as Error).message,
       });
-      return false;
+      return error instanceof AcpTimeoutError ? { switched: false, error } : original;
+    } finally {
+      this.starting.delete(fallback);
     }
     f.profile = profile;
     f.failed = false;
@@ -1326,7 +1381,7 @@ export class TaskRunner {
     if (f.turnFrom === "owner") await say(ctx, text, f.task.title, "alarm");
     else await notice(ctx, "model-switched", f, text, { tone: "alarm" });
     ctx.board.changed();
-    return true;
+    return { switched: true };
   }
 
   /**
@@ -1576,12 +1631,14 @@ export class TaskRunner {
       flushReply(ctx, f);
       ctx.store.addTranscript(sessionId, "note", message);
       this.stopBackground(f);
-      if (await this.switchModel(f, message)) {
+      const retry = await this.switchModel(f, error);
+      if (retry.switched) {
         // The new agent never saw what the broken turn read; it gets those as its next prompts.
         const read = (f.steered ?? []).splice(0).map((q) => ({ ...q, late: true }));
         f.queue.unshift(...read);
         return this.runTurn(f, text, images, wake, trigger, from);
       }
+      if (retry.error instanceof AcpTimeoutError) this.startupTimedOut(f, retry.error);
       const conflicts = await this.syncOut(f);
       // The owner ended it mid-turn: stopped, not failed (ADR 0072).
       const stopped = f.ended && f.endedWhy === ctx.texts.endedByOwner;
@@ -1591,12 +1648,14 @@ export class TaskRunner {
       await sendReport(
         ctx,
         f,
-        stopped ? ctx.texts.stoppedByOwner : ctx.texts.failedBody(message),
+        stopped
+          ? ctx.texts.stoppedByOwner
+          : ctx.texts.failedBody(f.endedWhy ?? retry.error.message),
         null,
       );
       await this.tellConflicts(f, conflicts);
       await this.ops.endTask(sessionId, ctx.texts.turnFailed);
-      throw error;
+      throw retry.error;
     }
   }
 }

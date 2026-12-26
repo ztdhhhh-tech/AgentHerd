@@ -39,9 +39,47 @@ const EXIT_GRACE_MS = 1000;
 /** How long a mode confirmation may take after `session/set_mode` (ADR 0112). */
 export const MODE_CONFIRM_TIMEOUT_MS = 30_000;
 
+/** Milliseconds per setup request. Loading can include a replay of a large transcript. */
+export const ACP_STARTUP_TIMEOUTS = {
+  initialize: 30_000,
+  newSession: 60_000,
+  loadSession: 60_000,
+  setModel: 30_000,
+} as const;
+
+export type AcpStartupTimeouts = Partial<Record<keyof typeof ACP_STARTUP_TIMEOUTS, number>>;
+type StartupStage =
+  | "initialize"
+  | "session/new"
+  | "session/load"
+  | "session/set_config_option"
+  | "session/set_mode";
+
+function checkTimeout(stage: string, ms: number): void {
+  // Node clamps overflowing delays to 1 ms.
+  if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 2_147_483_647) {
+    throw new RangeError(`Invalid ACP timeout for ${stage}`);
+  }
+}
+
+/** Silence does not prove that the agent rejected the request. Do not retry it automatically. */
+export class AcpTimeoutError extends Error {
+  override readonly name = "AcpTimeoutError";
+  readonly stage: StartupStage;
+  readonly timeoutMs: number;
+
+  constructor(stage: StartupStage, timeoutMs: number, detail?: string) {
+    super(`ACP ${stage} timed out after ${timeoutMs} ms${detail ? `: ${detail}` : ""}`);
+    this.stage = stage;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
 export interface StartOptions {
   cwd: string;
   env?: Record<string, string>;
+  /** Only startup RPCs have these deadlines. Prompts can wait for the owner. */
+  timeouts?: AcpStartupTimeouts;
   /** Kills the agent (SIGKILL) when aborted, e.g. a check that gave up waiting. */
   signal?: AbortSignal;
 }
@@ -340,6 +378,8 @@ export async function startAgent(
   options: StartOptions,
 ): Promise<AgentConnection> {
   options.signal?.throwIfAborted();
+  const timeouts = { ...ACP_STARTUP_TIMEOUTS, ...options.timeouts };
+  for (const [stage, ms] of Object.entries(timeouts)) checkTimeout(stage, ms);
   const [command, ...args] = profile.command;
   if (command === undefined)
     throw new AgentSpawnError(`profile ${profile.id} has an empty command`);
@@ -370,8 +410,11 @@ export async function startAgent(
     throw spawnError(error);
   }
   child.stdin?.on("error", () => {});
+  let forced = false;
   const abort = () => {
-    if (child.exitCode === null && child.signalCode === null) killTree(child, "SIGKILL");
+    if (forced || child.exitCode !== null || child.signalCode !== null) return;
+    forced = true;
+    killTree(child, "SIGKILL");
   };
   options.signal?.addEventListener("abort", abort, { once: true });
   const ring = new StderrRing(sanitize);
@@ -479,6 +522,13 @@ export async function startAgent(
   );
   const connection: ClientConnection = app.connect(stream);
   const agent = connection.agent;
+  let closed = false;
+  const closeTransport = () => {
+    if (closed) return;
+    closed = true;
+    for (const request of open.values()) request.cancel();
+    connection.close();
+  };
 
   const exitError = (e: ExitEvent) =>
     launchError ??
@@ -504,17 +554,44 @@ export async function startAgent(
     throw exitError(e);
   });
   failOnExit.catch(() => {});
-  // A request also fails when the agent closes stdout. If the process is exiting, report the
-  // exit and its stderr instead of the bare "connection closed".
-  const whileAlive = <T>(p: Promise<T>): Promise<T> =>
-    Promise.race([p, failOnExit]).catch(async (error: unknown) => {
+  // Stop timing as soon as the RPC settles. The grace period for diagnosing an actual
+  // refusal must never turn it into a timeout.
+  const whileAlive = async <T>(
+    p: Promise<T>,
+    deadline?: { stage: StartupStage; ms: number; detail?: string },
+  ): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const pending = [p, failOnExit];
+    if (deadline !== undefined) {
+      pending.push(
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            if (closed || forced) return;
+            reject(new AcpTimeoutError(deadline.stage, deadline.ms, deadline.detail));
+          }, deadline.ms);
+          timer.unref();
+        }),
+      );
+    }
+    try {
+      return await Promise.race(pending).finally(() => clearTimeout(timer));
+    } catch (error) {
+      if (error instanceof AcpTimeoutError) {
+        // The agent may still be working. Retire this connection, including pending approvals.
+        // Do not abort the caller's signal: it still has to report this failure to the owner.
+        closeTransport();
+        abort();
+        throw error;
+      }
       // Keep ACP's authentication-required code even if the process subsequently exits.
       if (error instanceof Error && "code" in error && error.code === -32000) {
         throw requestError(error);
       }
+      // A request can fail on EOF just before the more informative exit event.
       const e = await Promise.race([exited, delay(EXIT_GRACE_MS, null, { ref: false })]);
       throw e === null ? requestError(error) : exitError(e);
-    });
+    }
+  };
 
   let init: Awaited<ReturnType<typeof initialize>>;
   const initialize = () =>
@@ -525,8 +602,10 @@ export async function startAgent(
     });
   // SIGTERM, then SIGKILL after a grace period for an agent that ignores SIGTERM.
   // Windows has no SIGTERM: end stdin so polite stdio agents exit cleanly before SIGKILL.
+  let terminating = false;
   const terminate = () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
+    if (terminating || forced || child.exitCode !== null || child.signalCode !== null) return;
+    terminating = true;
     if (process.platform === "win32") {
       if (child.stdin !== null && !child.stdin.destroyed && !child.stdin.writableEnded) {
         child.stdin.end();
@@ -534,17 +613,17 @@ export async function startAgent(
     } else {
       killTree(child, "SIGTERM");
     }
-    const force = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) killTree(child, "SIGKILL");
-    }, CLOSE_GRACE_MS);
+    const force = setTimeout(abort, CLOSE_GRACE_MS);
     force.unref();
     void exited.then(() => clearTimeout(force));
   };
   try {
-    init = await whileAlive(initialize());
+    init = await whileAlive(initialize(), { stage: "initialize", ms: timeouts.initialize });
     notes = agentherdMeta(init.agentCapabilities).permissionNote === true;
   } catch (error) {
     terminate();
+    // No AgentConnection reached the caller, so it cannot join the killed process itself.
+    if (forced) await exited;
     throw error;
   }
 
@@ -571,6 +650,7 @@ export async function startAgent(
     async loadSession(sessionId, cwd, mcpServers = []) {
       const res: { configOptions?: unknown } | null | undefined = await whileAlive(
         agent.request(methods.agent.session.load, { sessionId, cwd, mcpServers }),
+        { stage: "session/load", ms: timeouts.loadSession },
       );
       checkInitialMode(res);
       models.set(sessionId, modelChoices(res?.configOptions));
@@ -578,6 +658,7 @@ export async function startAgent(
     async newSession(cwd, mcpServers = []) {
       const res: NewSessionResponse = await whileAlive(
         agent.request(methods.agent.session.new, { cwd, mcpServers }),
+        { stage: "session/new", ms: timeouts.newSession },
       );
       checkInitialMode(res);
       models.set(res.sessionId, modelChoices(res.configOptions));
@@ -611,12 +692,14 @@ export async function startAgent(
           configId: "model",
           value,
         }),
+        { stage: "session/set_config_option", ms: timeouts.setModel },
       );
       if (profile.id === ZCODE_PROFILE && !confirmsModel(res?.configOptions, value)) {
         throw requestError(new Error(`ZCode did not confirm model "${value}"`));
       }
     },
     async prepareSession(sessionId, mode, timeoutMs = MODE_CONFIRM_TIMEOUT_MS) {
+      checkTimeout("session/set_mode", timeoutMs);
       // The session confirms by reporting its mode after this request; listen before sending,
       // because the agent may answer the notification before the RPC response. One shared
       // timeout covers the whole window from sending `session/set_mode` to confirmation.
@@ -630,40 +713,17 @@ export async function startAgent(
         wait = { sessionId, resolve };
         modeWait = wait;
       });
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let timedOut = false;
-      const timeout = new Promise<null>((resolve) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          resolve(null);
-        }, timeoutMs);
-        timer.unref();
-      });
-      const rpc = whileAlive(
-        agent.request(methods.agent.session.setMode, { sessionId, modeId: mode }),
-      );
-      rpc.catch(() => {});
+      const detail = sanitize(`the agent did not confirm mode "${mode}"`);
       try {
-        const outcome = await Promise.race([
-          rpc.then((res) => ({ kind: "ok" as const, res })),
-          timeout.then(() => ({ kind: "timeout" as const })),
-        ]);
-        if (outcome.kind === "timeout") {
-          throw new Error(
-            sanitize(`the agent did not confirm mode "${mode}" for session ${sessionId}`),
-          );
-        }
-        try {
-          checkSetModeResponse(outcome.res, mode);
-        } catch (error) {
-          throw requestError(error);
-        }
-        const reported = await Promise.race([confirmed, timeout, failOnExit]);
-        if (reported === null || timedOut) {
-          throw new Error(
-            sanitize(`the agent did not confirm mode "${mode}" for session ${sessionId}`),
-          );
-        }
+        const response = agent.request(methods.agent.session.setMode, { sessionId, modeId: mode });
+        const reported = await whileAlive(
+          response.then((res) => {
+            checkSetModeResponse(res, mode);
+            return confirmed;
+          }),
+          { stage: "session/set_mode", ms: timeoutMs, detail },
+        );
+        if (reported === null) throw new Error(detail);
         if (reported !== mode) {
           throw new Error(sanitize(`the agent reported mode "${reported}" instead of "${mode}"`));
         }
@@ -673,7 +733,6 @@ export async function startAgent(
           );
         }
       } finally {
-        clearTimeout(timer);
         if (wait !== undefined && modeWait === wait) {
           modeWait = null;
         }
@@ -692,7 +751,7 @@ export async function startAgent(
     on: (event, listener) => emitter.on(event, listener),
     stderr: () => ring.snapshot(),
     async close() {
-      connection.close();
+      closeTransport();
       terminate();
       await exited;
     },

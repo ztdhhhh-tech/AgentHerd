@@ -168,6 +168,17 @@ describe("killTree", () => {
     expect(runs).toEqual([["taskkill", "/pid", "42", "/t", "/f"]]);
     expect(c.signals).toEqual([]);
   });
+  it("ends the direct child once when Windows cannot end the tree", () => {
+    const c = child(42);
+    killTree(c, "SIGKILL", {
+      platform: "win32",
+      run: (_cmd, _args, failed) => {
+        failed();
+        failed();
+      },
+    });
+    expect(c.signals).toEqual(["SIGKILL"]);
+  });
   it("sends the signal elsewhere", () => {
     const c = child(42);
     killTree(c, "SIGTERM", { platform: "linux", run: () => expect.unreachable() });

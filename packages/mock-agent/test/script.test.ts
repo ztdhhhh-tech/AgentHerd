@@ -21,6 +21,21 @@ describe("ScriptError", () => {
 });
 
 describe("parseScript", () => {
+  it.each(["initialize", "session/new", "session/load", "session/set_config_option"])(
+    "can leave %s unanswered",
+    (method) => {
+      expect(parseScript(`hang_on: ${method}\nturns: []`).hangOn).toBe(method);
+    },
+  );
+
+  it("rejects other hang_on values without echoing the input", () => {
+    for (const value of ["session/prompt", "true", "null", "[initialize]"]) {
+      const error = parseError(`hang_on: ${value}\nturns: []`);
+      expect(error.message).toContain("hang_on");
+      expect(error.message).not.toContain(value);
+    }
+  });
+
   it("keeps the modes returned by new and load separate from mode notifications", () => {
     const script = parseScript(
       "new_mode: default\nload_mode: auto\nconfig_mode: plan\nturns: []\n",

@@ -58,9 +58,18 @@ export type Step =
   | { type: "mode_update"; modeId: string }
   | { type: "end_turn"; stopReason: "end_turn" | "refusal" | "max_tokens" };
 
+const HANG_METHODS = [
+  "initialize",
+  "session/new",
+  "session/load",
+  "session/set_config_option",
+] as const;
+
 export interface Script {
   name: string;
   turns: Step[][];
+  /** Keep the connection open without answering this setup request. */
+  hangOn?: (typeof HANG_METHODS)[number];
   /** Offer `session/load`; a loaded session plays the turns from the start. */
   loadSession?: boolean;
   /** Initial modes in the RPC results, independent of `current_mode_update`. */
@@ -278,6 +287,10 @@ export function parseScript(text: string): Script {
   }
   if (!isObj(doc)) throw new ScriptError("script: expected a mapping");
   if (!Array.isArray(doc.turns)) throw new ScriptError("turns: expected a list");
+  const hangOn = HANG_METHODS.find((method) => method === doc.hang_on);
+  if (doc.hang_on !== undefined && hangOn === undefined) {
+    throw new ScriptError(`hang_on: expected one of ${HANG_METHODS.join(", ")}`);
+  }
   if (doc.load_session !== undefined && typeof doc.load_session !== "boolean") {
     throw new ScriptError("load_session: expected true or false");
   }
@@ -336,6 +349,7 @@ export function parseScript(text: string): Script {
   }
   return {
     ...(models === undefined ? {} : { models }),
+    ...(hangOn === undefined ? {} : { hangOn }),
     ...(doc.load_session === true ? { loadSession: true } : {}),
     ...(doc.new_mode === undefined ? {} : { newMode: str(doc.new_mode, "new_mode") }),
     ...(doc.load_mode === undefined ? {} : { loadMode: str(doc.load_mode, "load_mode") }),

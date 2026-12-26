@@ -145,3 +145,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0136](0136-the-herder-checks-a-result-before-telling-it.md) | Before the Herder tells a delegated task's result it compares it with the owner's words; what they asked for and is missing goes back to the task, twice at most, without asking the owner. | Accepted |
 | [0139](0139-a-task-learns-what-became-of-its-push.md) | A refused permission can carry a note the agent's model reads: a push the owner allowed says that AgentHerd made it, and a push that can never go out (another form, outside the copy, main) tells the task what to do and asks nobody. | Accepted |
 | [0140](0140-check-qwen-codes-initial-approval-mode.md) | The built-in Qwen Code profile requires `modes.currentModeId` to equal `default` on each new or loaded session. | Proposed |
+| [0141](0141-limit-acp-session-setup.md) | Limit each ACP setup request and leave retry to the owner after a timeout | Proposed |

@@ -1,6 +1,6 @@
 // Shared state and small helpers for the parts of the Herd (see herd.ts).
 
-import type { AgentConnection, StdioMcpServer } from "@agentherd/acp-client";
+import type { AcpStartupTimeouts, AgentConnection, StdioMcpServer } from "@agentherd/acp-client";
 import type {
   AgentProfile,
   Channel,
@@ -91,6 +91,8 @@ export interface HerdOptions {
   sessionIdleMinutes?: number;
   /** Minutes before an agent with work running in the background is asked about it. */
   backgroundCheckMinutes?: number;
+  /** Per-request startup deadlines (ms), including reopens and fallback launches. */
+  acpTimeouts?: AcpStartupTimeouts;
   /** How long session mode confirmation may take (ms); default `MODE_CONFIRM_TIMEOUT_MS`. */
   modeConfirmTimeoutMs?: number;
   /** Language of the texts the owner reads. Default: Chinese. */

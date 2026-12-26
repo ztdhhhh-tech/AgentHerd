@@ -93,7 +93,7 @@ export function commandLine(
 export interface KillOptions {
   platform?: NodeJS.Platform;
   /** Starts `taskkill`; default: spawn. */
-  run?: (command: string, args: string[]) => void;
+  run?: (command: string, args: string[], onFailure: () => void) => void;
 }
 
 /**
@@ -111,12 +111,20 @@ export function killTree(
     child.kill(signal);
     return;
   }
-  const run =
-    opts.run ??
-    ((command: string, args: string[]) => {
-      const taskkill = spawn(command, args, { stdio: "ignore", windowsHide: true });
-      // Without taskkill, at least the direct child goes.
-      taskkill.on("error", () => child.kill(signal));
-    });
-  run("taskkill", ["/pid", String(child.pid), "/t", "/f"]);
+  const run = opts.run ?? runTaskkill;
+  let triedDirectly = false;
+  run("taskkill", ["/pid", String(child.pid), "/t", "/f"], () => {
+    if (triedDirectly) return;
+    triedDirectly = true;
+    child.kill(signal);
+  });
+}
+
+/** A launched taskkill can still fail, for example when tree enumeration is denied. */
+function runTaskkill(command: string, args: string[], onFailure: () => void): void {
+  const taskkill = spawn(command, args, { stdio: "ignore", windowsHide: true, timeout: 3000 });
+  taskkill.once("error", onFailure);
+  taskkill.once("exit", (code) => {
+    if (code !== 0) onFailure();
+  });
 }
