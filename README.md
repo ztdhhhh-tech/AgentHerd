@@ -117,6 +117,8 @@ Run one task with `run --profile pi /tmp/demo "Create out.txt containing hello"`
 
 Run `pnpm acp:compat` for an offline [ACP compatibility report](docs/acp-compatibility.md). You can also compare installed agents and custom profiles.
 
+Run `pnpm agent:eval` to replay 12 synthetic tasks offline. Open `out/agent-evals/report.html` for the results. The [evaluation guide](docs/agent-evals.md) covers tool checks, prompt comparisons, live models and regression tests.
+
 ## Contributing
 
 For a new feature (`feat`), open a [Feature Issue](https://github.com/zszz3/AgentHerd/issues/new?template=feature.yml) first. Wait for a maintainer or project collaborator to explicitly approve it in the issue before you start development or open a PR.

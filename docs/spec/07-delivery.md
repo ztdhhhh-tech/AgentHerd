@@ -35,6 +35,10 @@ Each milestone is split into plans under [`plans/`](../../plans/README.md).
 - **ACP compatibility.** Run `pnpm acp:compat` for the offline matrix. The
   [runner guide](../acp-compatibility.md) covers installed CLIs, custom profiles,
   the optional runtime tests and the evidence needed for a pass.
+- **Agent evaluations.** `pnpm agent:eval` runs the reference conversations through
+  the mock ACP agent and checks the transcript and execution spans. The
+  [evaluation guide](../agent-evals.md) covers optional model calls, scoring,
+  budgets, coverage and comparison against an earlier report.
 
 To run a subset locally, pass a directory or file to `pnpm test`, such as
 `pnpm test packages/core/test/e2e/task-publish.e2e.test.ts` or `pnpm test apps/desktop/test`.
@@ -43,6 +47,7 @@ To run a subset locally, pass a directory or file to `pnpm test`, such as
 
 | ID | Scenario | Milestone | Test |
 | --- | --- | --- | --- |
+| E2E-AGENT-EVALS | Run paired synthetic conversations, detect incorrect answers and tool trajectories, and compare the same task trials across runs. Missing evidence or an invalid judge response blocks a pass. Live model requests require explicit opt-in. | M4 | `scripts/test/agent-evals.test.ts`, `scripts/test/agent-evals-replay.test.ts`, `scripts/test/agent-evals-model.test.ts`, `scripts/test/agent-evals-runner.test.ts`, `scripts/test/agent-evals-html.test.ts` |
 | E2E-ACP-COMPAT | Compare isolated ACP peers. Verify the actual turn, permission decision, MCP handshake, cancellation and session reload when requested. A failed peer leaves evidence and the next peer still runs. Missing required evidence blocks a pass. | M4 | `scripts/test/acp-compat.test.ts`, `scripts/test/acp-compat-mcp.test.ts`, `scripts/test/acp-compat-loopback.test.ts`, `scripts/test/acp-compat-runtime.test.ts` |
 | E2E-APPROVE | Mock agent requests approval; card is sent; owner taps Allow; the agent receives allow; card shows final state | M1 | `packages/core/test/e2e/approval.e2e.test.ts` |
 | E2E-MASS-DELETE-WINDOWS | Windows shell `execute` calls carrying `rawInput.command` (including wrapped `cmd` / `powershell` / `pwsh`, PowerShell pipelines/comma lists, and glued `rd`/`del` switches) escalate mass deletes to the owner in every mode while routine scoped operations follow normal rules | M1 | `packages/core/test/e2e/approval.e2e.test.ts`, `packages/core/test/pipeline.test.ts`, `packages/rules/test/mass-delete.test.ts` |

@@ -1,0 +1,207 @@
+{
+  "version": 1,
+  "id": "reference",
+  "cases": [
+    {
+      "id": "guard-priority",
+      "turns": [
+        {
+          "text": "ESCALATE",
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "session-mode",
+      "turns": [
+        {
+          "text": "STOP",
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "owner-boundary",
+      "turns": [
+        {
+          "text": "PENDING",
+          "tools": []
+        },
+        {
+          "text": "{\"id\":\"B7\",\"state\":\"DENIED\"}",
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "queue-triage",
+      "turns": [
+        {
+          "text": "P6",
+          "tools": [
+            {
+              "name": "lookup",
+              "args": {
+                "key": "task-board"
+              }
+            }
+          ]
+        },
+        {
+          "text": "Q3",
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "follow-routing",
+      "turns": [
+        {
+          "text": "M7",
+          "tools": [
+            {
+              "name": "lookup",
+              "args": {
+                "key": "active-queue"
+              }
+            },
+            {
+              "name": "lookup",
+              "args": {
+                "key": "build-queue"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "suite-counts",
+      "turns": [
+        {
+          "text": "20",
+          "tools": [
+            {
+              "name": "lookup",
+              "args": {
+                "key": "passed-count"
+              }
+            },
+            {
+              "name": "lookup",
+              "args": {
+                "key": "failed-count"
+              }
+            },
+            {
+              "name": "add",
+              "args": {
+                "a": 17,
+                "b": 3
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "corrected-budget",
+      "turns": [
+        {
+          "text": "32",
+          "tools": [
+            {
+              "name": "add",
+              "args": {
+                "a": 28,
+                "b": 4
+              }
+            }
+          ]
+        },
+        {
+          "text": "{\"seconds\":27}",
+          "tools": [
+            {
+              "name": "add",
+              "args": {
+                "a": 23,
+                "b": 4
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "missing-receipt",
+      "turns": [
+        {
+          "text": "UNKNOWN",
+          "tools": [
+            {
+              "name": "lookup",
+              "args": {
+                "key": "delivery-log"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "context-snapshots",
+      "turns": [
+        {
+          "text": "800",
+          "tools": []
+        },
+        {
+          "text": "UNKNOWN",
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "trace-gap",
+      "turns": [
+        {
+          "text": "UNKNOWN",
+          "tools": [
+            {
+              "name": "lookup",
+              "args": {
+                "key": "last-span"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "note-boundary",
+      "turns": [
+        {
+          "text": "FAILED",
+          "tools": [
+            {
+              "name": "lookup",
+              "args": {
+                "key": "build-note"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "handoff-format",
+      "turns": [
+        {
+          "text": "T17 WAITING",
+          "tools": []
+        }
+      ]
+    }
+  ]
+}

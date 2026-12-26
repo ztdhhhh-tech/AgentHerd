@@ -117,6 +117,8 @@ node packages/cli/bin/agentherd.ts start
 
 运行 `pnpm acp:compat` 可离线生成 [ACP 兼容性报告](docs/acp-compatibility.md)，也可指定已安装的 Agent 和自定义配置进行对比。
 
+运行 `pnpm agent:eval` 可离线回放 12 个合成任务。打开 `out/agent-evals/report.html` 查看结果。[评测指南](docs/agent-evals.md)介绍了如何检查工具调用、对比提示词和模型，以及检测回归。
+
 ## 参与贡献
 
 新增功能（`feat`）必须先提交 [Feature Issue](https://github.com/zszz3/AgentHerd/issues/new?template=feature.yml)，等维护者或项目协作者在 Issue 中明确同意后，才能开始开发或提交 PR。
