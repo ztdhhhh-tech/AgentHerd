@@ -114,6 +114,8 @@ node packages/cli/bin/agentherd.ts start
 
 [产品](docs/spec/01-product.md) · [架构](docs/spec/02-architecture.md) · [Agent](docs/spec/03-agents.md) · [主管](docs/spec/04-herder.md) · [渠道](docs/spec/05-channels.md) · [安全](docs/spec/06-security.md) · [ADR](docs/adr/README.md) · [参考项目](docs/references.md) · [AGENTS.md](AGENTS.md)
 
+运行 `pnpm acp:compat` 可离线生成 [ACP 兼容性报告](docs/acp-compatibility.md)，也可指定已安装的 Agent 和自定义配置进行对比。
+
 ## 参与贡献
 
 新增功能（`feat`）必须先提交 [Feature Issue](https://github.com/zszz3/AgentHerd/issues/new?template=feature.yml)，等维护者或项目协作者在 Issue 中明确同意后，才能开始开发或提交 PR。

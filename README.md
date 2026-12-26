@@ -114,6 +114,8 @@ Run one task with `run --profile pi /tmp/demo "Create out.txt containing hello"`
 
 [Product](docs/spec/01-product.md) · [Architecture](docs/spec/02-architecture.md) · [Agents](docs/spec/03-agents.md) · [Herder](docs/spec/04-herder.md) · [Channels](docs/spec/05-channels.md) · [Security](docs/spec/06-security.md) · [ADRs](docs/adr/README.md) · [References](docs/references.md) · [AGENTS.md](AGENTS.md)
 
+Run `pnpm acp:compat` for an offline [ACP compatibility report](docs/acp-compatibility.md). You can also compare installed agents and custom profiles.
+
 ## Contributing
 
 For a new feature (`feat`), open a [Feature Issue](https://github.com/zszz3/AgentHerd/issues/new?template=feature.yml) first. Wait for a maintainer or project collaborator to explicitly approve it in the issue before you start development or open a PR.

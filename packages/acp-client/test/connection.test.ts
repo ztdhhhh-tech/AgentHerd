@@ -91,6 +91,7 @@ describe("startAgent with the mock agent", () => {
   it("initializes and reads the agent name", async () => {
     const { conn } = await start("name: scripted\nturns: []\n");
     expect(conn.agentName).toBe("scripted");
+    expect(conn.protocolVersion).toBe(1);
   });
 
   it("allow → allow_once, the turn continues", async () => {

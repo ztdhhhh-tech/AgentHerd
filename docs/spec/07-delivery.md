@@ -32,6 +32,9 @@ Each milestone is split into plans under [`plans/`](../../plans/README.md).
   Code and Codex from starting (seen on 2026-11-04: the process is killed by SIGKILL at
   exec). Work for those agents is therefore developed against recorded ACP transcripts and
   config files stored under `fixtures/`, and verified on a machine where the agent can run.
+- **ACP compatibility.** Run `pnpm acp:compat` for the offline matrix. The
+  [runner guide](../acp-compatibility.md) covers installed CLIs, custom profiles,
+  the optional runtime tests and the evidence needed for a pass.
 
 To run a subset locally, pass a directory or file to `pnpm test`, such as
 `pnpm test packages/core/test/e2e/task-publish.e2e.test.ts` or `pnpm test apps/desktop/test`.
@@ -40,6 +43,7 @@ To run a subset locally, pass a directory or file to `pnpm test`, such as
 
 | ID | Scenario | Milestone | Test |
 | --- | --- | --- | --- |
+| E2E-ACP-COMPAT | Compare isolated ACP peers. Verify the actual turn, permission decision, MCP handshake, cancellation and session reload when requested. A failed peer leaves evidence and the next peer still runs. Missing required evidence blocks a pass. | M4 | `scripts/test/acp-compat.test.ts`, `scripts/test/acp-compat-mcp.test.ts`, `scripts/test/acp-compat-loopback.test.ts`, `scripts/test/acp-compat-runtime.test.ts` |
 | E2E-APPROVE | Mock agent requests approval; card is sent; owner taps Allow; the agent receives allow; card shows final state | M1 | `packages/core/test/e2e/approval.e2e.test.ts` |
 | E2E-MASS-DELETE-WINDOWS | Windows shell `execute` calls carrying `rawInput.command` (including wrapped `cmd` / `powershell` / `pwsh`, PowerShell pipelines/comma lists, and glued `rd`/`del` switches) escalate mass deletes to the owner in every mode while routine scoped operations follow normal rules | M1 | `packages/core/test/e2e/approval.e2e.test.ts`, `packages/core/test/pipeline.test.ts`, `packages/rules/test/mass-delete.test.ts` |
 | E2E-REMIND | An open item gets one reminder after `remindMinutes` and closes as not done (deny) after `timeoutMinutes`; 「先不管」 closes it at once (ADR 0056) | M1 | `packages/core/test/e2e/approval.e2e.test.ts` |

@@ -204,6 +204,8 @@ export interface StdioMcpServer {
 
 export interface AgentConnection {
   readonly profile: AgentProfile;
+  /** The negotiated version from initialize. Keep it separate from the CLI release. */
+  readonly protocolVersion: number;
   readonly agentName: string;
   /** `agentInfo.version` from initialize, when the agent sends it. */
   readonly agentVersion: string | undefined;
@@ -733,6 +735,7 @@ export async function startAgent(
 
   return {
     profile,
+    protocolVersion: init.protocolVersion,
     agentName: init.agentInfo?.name ?? profile.name,
     agentVersion: init.agentInfo?.version,
     authMethods: (init.authMethods ?? []).map((m) => ({
