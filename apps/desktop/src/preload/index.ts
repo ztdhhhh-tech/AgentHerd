@@ -121,6 +121,7 @@ const bridge: Bridge = {
       return () => ipcRenderer.removeListener("app:open-doc", handler);
     },
   },
+  chooseWorkflowProject: () => ipcRenderer.invoke("workflow:project"),
   dataFolder: {
     view: () => ipcRenderer.invoke("data-folder:view"),
     choose: () => ipcRenderer.invoke("data-folder:choose"),

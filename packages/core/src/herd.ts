@@ -66,6 +66,7 @@ import type { Task } from "./tasks.ts";
 import { type CoreTexts, coreTexts } from "./texts.ts";
 import { WaitWatch } from "./waiting.ts";
 import { Watchdog } from "./watchdog.ts";
+import { Workflows } from "./workflow.ts";
 import { Workspaces } from "./workspace.ts";
 
 export type {
@@ -106,6 +107,8 @@ export class Herd {
   readonly mailbox: Mailbox | undefined;
   /** Asks about tasks that wait on the owner for long (ADR 0081). */
   readonly waits: WaitWatch;
+  /** Local owner-confirmed plans. Ordinary task sessions still own their permissions. */
+  readonly workflows: Workflows;
   /** Tasks cut off by the last stop or crash, asked about once the channel is up. */
   private interrupted: string[] = [];
   private mode: Mode;
@@ -210,6 +213,19 @@ export class Herd {
     // Tasks from before a restart stay on the board and can be continued (ADR 0039).
     // `agentherd run` beside a running host must not end or ask about that host's tasks.
     const closeStale = opts.closeStaleTasks !== false;
+    this.workflows = new Workflows({
+      store: this.store,
+      clock: this.clock,
+      home: opts.home,
+      owner: closeStale,
+      profiles: () => this.opts.profiles.map((p) => p.id),
+      execute: (input) => this.runner.runWorkflowNode(input),
+      redact: (text) => {
+        const safe = this.store.memory.redact(text);
+        return this.opts.workflowRedact?.(safe) ?? safe;
+      },
+      english: opts.locale === "en",
+    });
     const crashed = this.runner.restore(undefined, closeStale);
     if (closeStale) {
       // Outside steps that were running when AgentHerd stopped: nobody saw them end (ADR 0115).
@@ -221,8 +237,8 @@ export class Herd {
       }
     }
     const stopped = closeStale ? (this.store.getState<string[]>(INTERRUPTED_STATE) ?? []) : [];
-    this.interrupted = [...new Set([...stopped, ...crashed])].filter((id) =>
-      this.ctx.following.has(id),
+    this.interrupted = [...new Set([...stopped, ...crashed])].filter(
+      (id) => this.ctx.following.has(id) && !this.workflows.owns(id),
     );
     this.mailbox =
       opts.mailbox === undefined
@@ -802,6 +818,7 @@ export class Herd {
 
   async stop(): Promise<void> {
     this.runner.stopDispatch();
+    this.workflows.stop();
     // Release any mailbox permission wait before joining the Herder's current turn.
     this.mailbox?.stop();
     await this.herder?.stop();
@@ -810,7 +827,7 @@ export class Herd {
     this.relays.stop();
     // Remember what was cut off, so the next start can ask whether to continue it.
     const cut = [...this.ctx.following.values()]
-      .filter((f) => !f.ended && unfinished(f))
+      .filter((f) => !f.ended && unfinished(f) && !this.workflows.owns(f.task.id))
       .map((f) => f.task.id);
     if (cut.length > 0 && this.started) {
       const titles = cut.map((id) => this.ctx.following.get(id)?.task.title ?? id);
@@ -821,8 +838,11 @@ export class Herd {
     }
     await this.runner.settle(STOP_SETTLE_MS);
     await this.runner.settleLaunches();
+    await this.workflows.settle();
     if (cut.length > 0) this.store.setState(INTERRUPTED_STATE, cut);
     await this.ctx.inbox.stop();
+    // Closing a workflow may have scheduled a last task update while drains were pending.
+    this.board.stop();
     this.ctx.outbox.stop();
     this.github?.stop();
     this.waits.stop();

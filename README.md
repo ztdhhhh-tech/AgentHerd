@@ -38,6 +38,7 @@ Click the pet in the corner of your screen to tell the Herder what you want. The
 ### Hand out work and follow it
 
 - **The Herder keeps watch.** It picks the agent and model, follows progress, notices a stuck task, and tells you each result in its own words.
+- **Coordinate agents.** Open 任务 → 多 Agent 协作 to [plan a workflow](docs/workflows.md). Review the dependencies, run independent steps in parallel and inspect the results before releasing a gated step.
 - **Tasks keep going.** Each task works on a copy of your project and is kept after it ends, so you can pick it up days later.
 - **Away from your desk?** You can bind a Feishu or Lark bot in Settings, even while tasks run. Send work from your phone and receive new messages, reports and approval cards there. Earlier messages and cards stay on your computer.
 - **See what happened.** Read the conversation, the Herder's reasons for each step and the usage of its model requests.

@@ -41,6 +41,9 @@ import {
   ToolCatalog,
   TRANSCRIPT_MAX_ENTRIES,
   UnknownTokenError,
+  validateWorkflowDraft,
+  validateWorkflowPlan,
+  validateWorkflowProject,
   writeActionChoice,
 } from "@agentherd/core";
 import { Devices } from "@agentherd/devices";
@@ -157,6 +160,10 @@ import type {
   WecomView,
   WestockTest,
   WestockView,
+  WorkflowAction,
+  WorkflowDraft,
+  WorkflowPlan,
+  WorkflowRun,
 } from "./api.ts";
 import {
   DEFAULT_HERDER_WINDOW,
@@ -230,6 +237,7 @@ import { deleteWatch, pauseWatch, watchViews } from "./watches.ts";
 import { WecomAccount, type WecomCliPort } from "./wecom-account.ts";
 import { WecomCli } from "./wecom-cli.ts";
 import { Westock, type WestockRun } from "./westock.ts";
+import { proposeWorkflow } from "./workflow-planner.ts";
 
 export const HOST_VERSION = "0.0.0";
 
@@ -368,6 +376,7 @@ export class Host implements HostApi {
   private setup: SetupState = { phase: "idle" };
   private scan: AbortController | undefined;
   private profileList: AgentProfile[] = [];
+  private workflowPlanner: AbortController | undefined;
   /** Agents sitting out new tasks after failing to start one, until this time. */
   private readonly agentDownUntil = new Map<string, number>();
   private stopped = false;
@@ -1255,6 +1264,7 @@ export class Host implements HostApi {
   }
 
   private async stopHerd(): Promise<void> {
+    this.workflowPlanner?.abort();
     if (this.scan) this.cancelSetup();
     // A Herd still starting (a replacement bot's, or an earlier reconnect's) is stopped after its
     // start, so two never run on herd.db. On quit startHerd stops it itself; quit does not wait.
@@ -1304,6 +1314,7 @@ export class Host implements HostApi {
       sendLocal: (view, id) => channel.sendLocal(view, id),
       binding: binding ?? { channelId: "app", ownerId: "app-owner", data: {} },
       exactApprovalEnv: this.toolEnv(),
+      workflowRedact: (text) => this.workflowRedactor()(text),
       mode: config.mode ?? "assist",
       locale,
       profiles: this.herdProfiles(),
@@ -1728,6 +1739,7 @@ export class Host implements HostApi {
 
   /** After a model change: rebuild the Herder in place; running tasks keep going. */
   private async applyModels(): Promise<void> {
+    this.workflowPlanner?.abort();
     const before = this.herderRef;
     this.refreshHerderChoice();
     if (this.herd !== undefined && before !== this.herderRef) {
@@ -1913,6 +1925,117 @@ export class Host implements HostApi {
 
   taskMetrics(): TaskMetricsView {
     return taskMetricsView(this.herd?.store);
+  }
+
+  private pendingWorkflowRedactor: ((text: string) => string) | undefined;
+
+  private workflowRedactor() {
+    // A checkpoint can contain many labels. Share key lookups only within this synchronous turn.
+    if (this.pendingWorkflowRedactor) return this.pendingWorkflowRedactor;
+    const secrets = this.toolEnv();
+    for (const profile of this.profileList) {
+      for (const [key, value] of Object.entries(profile.env)) {
+        if (/key|secret|password|token/i.test(key)) secrets[`PROFILE_${profile.id}_${key}`] = value;
+      }
+    }
+    try {
+      for (const service of this.settings().services) {
+        const key = serviceKey(service, this.opts.secrets, this.opts.env);
+        if (key) secrets[`MODEL_KEY_${service.id}`] = key;
+      }
+    } catch {
+      throw new Error("Workflow agent is unavailable");
+    }
+    const sanitize = (text: string) => redact(text, secrets);
+    this.pendingWorkflowRedactor = sanitize;
+    queueMicrotask(() => {
+      this.pendingWorkflowRedactor = undefined;
+    });
+    return sanitize;
+  }
+
+  async planWorkflow(input: WorkflowDraft): Promise<WorkflowPlan> {
+    const herd = this.herd;
+    if (!herd || this.stopped) throw new Error("AgentHerd is not running");
+    if (this.workflowPlanner) throw new Error("Workflow planner is busy");
+    const sanitize = this.workflowRedactor();
+    const available = this.herdProfiles().map((p) => p.id);
+    const draft = validateWorkflowDraft(input, available, sanitize);
+    if (draft.project !== undefined)
+      draft.project = validateWorkflowProject(draft.project, this.opts.home);
+    // With no tiers supplied this contains only the owner's selected Herder model.
+    // Use the one-shot completion path, without tools, history or service fallback.
+    let model: ReturnType<typeof memoryModels>[number] | undefined;
+    try {
+      model = memoryModels(this.settings(), this.opts.secrets, undefined, this.opts.env)[0];
+    } catch {
+      throw new Error("Workflow planner is unavailable");
+    }
+    if (!model) throw new Error("Workflow planner is unavailable");
+    const controller = new AbortController();
+    this.workflowPlanner = controller;
+    try {
+      const result = await proposeWorkflow(draft, model.complete, sanitize, controller.signal);
+      if (controller.signal.aborted || this.herd !== herd || this.stopped)
+        throw new Error("Workflow planning failed");
+      return result;
+    } finally {
+      this.workflowPlanner = undefined;
+    }
+  }
+
+  startWorkflow(input: WorkflowPlan): WorkflowRun {
+    const herd = this.herd;
+    if (!herd || this.stopped) throw new Error("AgentHerd is not running");
+    const profiles = this.herdProfiles();
+    const ids = profiles.map((p) => p.id);
+    const sanitize = this.workflowRedactor();
+    const plan = validateWorkflowPlan(input, ids, sanitize);
+    if (plan.project !== undefined)
+      plan.project = validateWorkflowProject(plan.project, this.opts.home);
+    if (plan.project !== undefined && sanitize(plan.project) !== plan.project)
+      throw new Error("Workflow contains sensitive data");
+    const pinned = plan.nodes.filter(
+      (n) => n.model !== undefined && !profiles.find((p) => p.id === n.profileId)?.ownModels,
+    );
+    if (pinned.length) {
+      const choices = modelChoices(this.settings(), ids);
+      if (
+        pinned.some(
+          (n) => !choices.some((c) => c.ref === n.model && c.agents.includes(n.profileId)),
+        )
+      )
+        throw new Error("Workflow model is unavailable");
+    }
+    return herd.workflows.start(plan);
+  }
+
+  workflows(): WorkflowRun[] {
+    return this.herd?.workflows.list() ?? [];
+  }
+
+  workflowAction(id: string, revision: number, action: WorkflowAction): WorkflowRun {
+    const herd = this.herd;
+    if (!herd || this.stopped) throw new Error("AgentHerd is not running");
+    if (!action || typeof action !== "object") throw new Error("Invalid workflow action");
+    if (
+      (action.type === "retry" || action.type === "rework") &&
+      typeof action.prompt === "string" &&
+      this.workflowRedactor()(action.prompt) !== action.prompt
+    )
+      throw new Error("Workflow contains sensitive data");
+    if (
+      action.type === "resume" ||
+      action.type === "rework" ||
+      action.type === "approve" ||
+      action.type === "retry" ||
+      action.type === "resolve"
+    ) {
+      const project = herd.workflows.get(id)?.project;
+      if (project !== undefined && validateWorkflowProject(project, this.opts.home) !== project)
+        throw new Error("Workflow project changed");
+    }
+    return herd.workflows.act(id, revision, action);
   }
 
   herderActivity(limit = HERDER_ACTIVITY_TURNS): HerderActivityView {

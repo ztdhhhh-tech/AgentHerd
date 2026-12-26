@@ -149,3 +149,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0142](0142-manage-the-acp-process-tree.md) | Manage the process tree of each ACP connection | Proposed |
 | [0143](0143-trace-task-execution.md) | Trace task execution in the local store | Proposed |
 | [0144](0144-rank-memory-and-scope-task-lessons.md) | Combine lexical and semantic memory ranks and limit task lessons to the selected project and global experience | Proposed |
+| [0145](0145-schedule-owner-reviewed-workflows.md) | Schedule owner-reviewed workflows as dependent ACP tasks with local checkpoints | Proposed |

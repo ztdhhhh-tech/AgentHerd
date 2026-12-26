@@ -15,6 +15,7 @@
 //   add-custom       the 添加服务 form of an OpenAI-compatible address
 //   edit-<id>        the edit dialog of the service <id> (deepseek, gateway)
 //   task-<id>        the conversation of the task <id> (s2 has one)
+//   workflow         the workflow workspace on the Tasks page
 //   pasture-<id>     the 营地 (#pasture) with the task <id> or the "herder" chosen
 //   subscription     the 用订阅登录 vendor list (ADR 0068)
 //   chat             the expanded pet with the conversation (/pet.html)
@@ -83,6 +84,7 @@ import {
   sampleWatches,
 } from "./dev-fixtures";
 import { sampleTaskMetrics, sampleTaskTrace } from "./dev-task-trace";
+import { devWorkflows } from "./dev-workflows";
 import { fakeProfile, profileFieldOf } from "./profile";
 
 type Listener<T> = (value: T) => void;
@@ -137,7 +139,7 @@ function installFakeBridge(): void {
     locale: "zh-CN",
     keepAwake: true,
     herderWindow: DEFAULT_HERDER_WINDOW,
-    profiles: sim === "no-agent" ? [] : ["pi"],
+    profiles: sim === "no-agent" ? [] : ["pi", "codex"],
     // `?quiet=1`: the pet keeps quiet (ADR 0079).
     pet: {
       ...DEFAULT_PET,
@@ -854,6 +856,7 @@ function installFakeBridge(): void {
   };
 
   const fake: RemoteHost = {
+    ...devWorkflows(sim === "empty" || sim === "no-agent", delay),
     ...fakeDevices(new URLSearchParams(location.search).get("devices"), emit, delay),
     apps: (search) =>
       delay({
@@ -1800,6 +1803,7 @@ function installFakeBridge(): void {
 
   const fakeBridge: Bridge = {
     host: fake,
+    chooseWorkflowProject: () => delay("/Users/me/code/order-service"),
     // The pet window's own calls do nothing here, but pictures (ADR 0075) are drawn: a made-up
     // code for any png path, and nothing for a path with "missing" in it.
     pet: {

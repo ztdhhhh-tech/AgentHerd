@@ -179,6 +179,15 @@ const dataFolder = new DataFolder({
   },
 });
 ipcMain.handle("data-folder:view", () => dataFolder.view());
+ipcMain.handle("workflow:project", async (event) => {
+  if (!win || !fromMain(event)) return;
+  const selection = await dialog.showOpenDialog(win, {
+    title: "选择协作项目",
+    buttonLabel: "选择项目",
+    properties: ["openDirectory"],
+  });
+  return selection.canceled ? undefined : selection.filePaths[0];
+});
 ipcMain.handle("data-folder:choose", (e) => (fromMain(e) ? dataFolder.choose() : undefined));
 ipcMain.handle("data-folder:move", (e) =>
   fromMain(e) ? dataFolder.move() : { ok: false, problem: "failed" },
@@ -236,6 +245,12 @@ async function connect(): Promise<void> {
 
 ipcMain.handle("host:call", async (_event, method: HostMethod, params: unknown[]) => {
   if (!HOST_METHODS.includes(method)) throw new Error(`unknown method "${String(method)}"`);
+  if (
+    ["planWorkflow", "startWorkflow", "workflowAction", "workflows"].includes(method) &&
+    !fromMain(_event)
+  ) {
+    throw new Error("仅主窗口可操作协作计划");
+  }
   // The renderer may call before the host is up; give it a moment instead of failing.
   for (let i = 0; i < 50 && client === undefined; i++) await new Promise((r) => setTimeout(r, 200));
   if (client === undefined) throw new Error("AgentHerd 服务未连接");

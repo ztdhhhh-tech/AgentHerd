@@ -71,6 +71,8 @@ export interface HerdOptions {
   extraGuards?: ExtraGuard[];
   /** Values to redact everywhere (secrets from env). */
   secrets?: Record<string, string>;
+  /** Additional current provider credentials to strip from durable workflow handoffs. */
+  workflowRedact?: (text: string) => string;
   /** Additional configured redaction inputs for exact cards only. */
   exactApprovalEnv?: Record<string, string>;
   /** Use this store instead of `<home>/herd.db` (tests pass `:memory:`). */

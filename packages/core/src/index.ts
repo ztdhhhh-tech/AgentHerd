@@ -356,3 +356,18 @@ export {
 } from "./waiting.ts";
 export type { Alarm, AlarmReason, WatchdogOptions } from "./watchdog.ts";
 export { MAX_QUIET_MINUTES, REPEAT_LIMIT, WATCHDOG_SECONDS, Watchdog } from "./watchdog.ts";
+export {
+  validateWorkflowDraft,
+  validateWorkflowPlan,
+  validateWorkflowProject,
+} from "./workflow-plan.ts";
+export type {
+  WorkflowAction,
+  WorkflowDraft,
+  WorkflowNode,
+  WorkflowPlan,
+  WorkflowRun,
+  WorkflowStatus,
+  WorkflowStep,
+  WorkflowStepStatus,
+} from "./workflow-types.ts";

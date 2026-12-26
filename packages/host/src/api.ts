@@ -23,6 +23,10 @@ import type {
   TaskSpan,
   TaskTold,
   TranscriptEntry,
+  WorkflowAction,
+  WorkflowDraft,
+  WorkflowPlan,
+  WorkflowRun,
 } from "@agentherd/core";
 import type { DevicesView as DeviceLinkView } from "@agentherd/devices";
 import type {
@@ -49,6 +53,14 @@ export type {
   MailboxSource,
   ScheduleWhen,
   TaskSpan,
+  WorkflowAction,
+  WorkflowDraft,
+  WorkflowNode,
+  WorkflowPlan,
+  WorkflowRun,
+  WorkflowStatus,
+  WorkflowStep,
+  WorkflowStepStatus,
 } from "@agentherd/core";
 export type { PairingProblem, PairingView } from "@agentherd/devices";
 export type {
@@ -1325,6 +1337,11 @@ export interface HostApi {
   /** Task execution timings without prompts, commands, replies or diagnostics. */
   taskTrace(taskId: string): TaskTraceView;
   taskMetrics(): TaskMetricsView;
+  /** A read-only proposal. Starting a reviewed plan is a separate owner action. */
+  planWorkflow(input: WorkflowDraft): Promise<WorkflowPlan>;
+  startWorkflow(plan: WorkflowPlan): WorkflowRun;
+  workflows(): WorkflowRun[];
+  workflowAction(id: string, revision: number, action: WorkflowAction): WorkflowRun;
   /** What the Herder did, newest turn first: at most `limit` turns (default 200). */
   herderActivity(limit?: number): HerderActivityView;
   /**
@@ -1573,6 +1590,10 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "taskActions",
   "taskTrace",
   "taskMetrics",
+  "planWorkflow",
+  "startWorkflow",
+  "workflows",
+  "workflowAction",
   "herderActivity",
   "herderContext",
   "herderMessages",

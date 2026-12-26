@@ -35,6 +35,7 @@ new type, table, IPC channel or product string.
 | **Owner** | The one person allowed to act on items | admin, user (in code) |
 | **Card** | A channel message for one item | |
 | **Task** | One piece of work the Herder started for the owner, with its session(s) | job, ticket |
+| **Workflow** | An owner-reviewed plan of dependent tasks. Each **run** follows one directed acyclic graph (DAG). A **node** describes one step. An **attempt** runs it as a task. A **gate** waits for the owner before dispatch ([ADR 0145](../adr/0145-schedule-owner-reviewed-workflows.md)). | |
 | **Task trace** | The retained execution history of one task. A **span** records one attempt or step, its timing, outcome and optional parent ([ADR 0143](../adr/0143-trace-task-execution.md)). | transcript |
 | **Tool catalog** | The one list of every tool AgentHerd can run, from every source, reachable through `tool_search`, `tool_show` and `tool_call` ([ADR 0110](../adr/0110-one-tool-catalog-and-three-entry-tools.md)) | router, registry, tool list |
 | **Connection** | One app, account or source the owner turned on in 应用连接 (Composio toolkit, 小红书, 知乎, news, 自选股, 雪球基金, plugins, 企业微信, 钉钉, 飞书) | integration, provider, source (for one connection) |

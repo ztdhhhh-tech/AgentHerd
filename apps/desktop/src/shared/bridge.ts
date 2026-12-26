@@ -158,6 +158,8 @@ export interface Bridge {
   docs?: DocsBridge;
   /** Moving the data folder (ADR 0134). Missing in older builds. */
   dataFolder?: DataFolderBridge;
+  /** Select a repository for a workflow without changing the owner's data directory. */
+  chooseWorkflowProject(): Promise<string | undefined>;
   /** The pet asked the main window to show a task. Returns an unsubscribe function. */
   onOpenTask?(listener: (taskId: string) => void): () => void;
 }

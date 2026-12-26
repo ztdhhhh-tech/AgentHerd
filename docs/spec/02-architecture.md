@@ -9,7 +9,8 @@ Applied ADRs: [0003](../adr/0003-herder-on-pi-agent-core.md), [0004](../adr/0004
 [0130](../adr/0130-each-device-has-its-own-herder.md),
 [0131](../adr/0131-the-owner-chooses-the-sync-server.md),
 [0132](../adr/0132-devices-pair-by-link-and-compared-digits.md),
-[0143](../adr/0143-trace-task-execution.md).
+[0143](../adr/0143-trace-task-execution.md),
+[0145](../adr/0145-schedule-owner-reviewed-workflows.md).
 
 ## 1. Layers
 
@@ -126,6 +127,14 @@ Rules:
   the new entries and keep the newest `cursor.limit`. A tool status edit or a reopened
   store changes the key and sends the full window again. Replace the entries when the key
   changes or the cursor is missing. Always replace the live text, even when it clears.
+- The [workflow controls](../workflows.md) in 任务 → 多 Agent 协作 use four local
+  methods. `planWorkflow(draft)` asks the configured Herder model for a proposal.
+  The request includes the goal, selected profile IDs and whether a project was
+  selected. It omits the project path, files, conversation history and tools.
+  A timeout or invalid response stops planning. The owner can also plan manually.
+  `startWorkflow(plan)` validates the reviewed plan and starts a run.
+  `workflows()` lists retained runs, newest first. `workflowAction(id, revision, action)`
+  rejects stale decisions. No workflow method is an agent tool.
 - `taskTrace(taskId)` returns the task's retained [execution spans](03-agents.md#task-traces)
   in start order, a `truncated` flag and the host's current time in Unix milliseconds.
   The desktop shows this read-only timeline in 任务 → 执行追踪. A task with no recorded
@@ -190,6 +199,17 @@ keeps up to 256 spans, giving priority to running spans and then recent completi
 An insert and any eviction share one transaction. Open rows record the writer's process
 ID for restart checks. The local API omits it. The change log retains older writes.
 The upgrade leaves existing tasks intact and does not infer timings from their transcripts.
+
+Workflow checkpoints use the existing `state` table. The index `workflows.index.v1`
+and each `workflows.run.v1.<id>` record use the same transactions and change log as
+other state. A run records its plan, revision, step states, attempt counts, task IDs,
+redacted outputs, errors, conflicts and summary. The scheduler checks the stored
+revision on each write. It retains up to 24 runs and admits at most eight open runs.
+The oldest successful or cancelled run leaves the index first. Failed runs remain
+open for recovery. Removing a checkpoint leaves task history and earlier change-log
+entries intact. A per-task `workflow.task.<taskId>` marker prevents automated follow-ups
+from reopening a closed attempt, even after the run leaves the list. A one-off
+`agentherd run` process does not recover or dispatch workflows.
 
 Secrets (Feishu App Secret, model API keys) are stored in `<home>/secrets.json` (mode 600, in
 the mode 700 home), keyed `feishu:<appId>`, `model:<serviceId>` and, for a service signed in with

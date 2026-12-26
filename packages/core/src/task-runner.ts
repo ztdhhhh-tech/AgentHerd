@@ -6,6 +6,7 @@ import {
   AcpDisconnectedError,
   AcpTimeoutError,
   type AgentConnection,
+  AgentSpawnError,
   InitialModeError,
   type StdioMcpServer,
   startAgent,
@@ -47,6 +48,8 @@ import {
 import { TaskTrace } from "./task-trace.ts";
 import { projectName, taskTitle } from "./tasks.ts";
 import type { CoreTexts } from "./texts.ts";
+import { validateWorkflowProject } from "./workflow-plan.ts";
+import type { WorkflowLaunch, WorkflowOutcome } from "./workflow-types.ts";
 import type { TaskWorkspace } from "./workspace.ts";
 
 export const SESSION_IDLE_MINUTES = 60;
@@ -92,6 +95,16 @@ function interrupted(error: unknown): error is AcpTimeoutError | AcpDisconnected
   return error instanceof AcpTimeoutError || error instanceof AcpDisconnectedError;
 }
 
+/** One approved node gets one prompt. Its scheduler owns retries and downstream release. */
+interface WorkflowAttempt {
+  abort: AbortController;
+  onTask: WorkflowLaunch["onTask"];
+  task?: Following;
+  prompted: boolean;
+  syncFailed?: boolean;
+  problem?: string;
+}
+
 export class TaskRunner {
   private readonly ctx: HerdContext;
   private readonly relay: Relay;
@@ -99,6 +112,7 @@ export class TaskRunner {
   /** Session work and teardown must finish before the same task can publish a new session. */
   private readonly turns = new Map<Following, Promise<unknown>>();
   private readonly traces = new WeakMap<Following, TaskTrace>();
+  private readonly workflows = new WeakMap<Following, WorkflowAttempt>();
   private readonly steering = new Map<Following, Set<Promise<void>>>();
   private readonly ending = new Map<Following, Promise<void>>();
   private readonly reopening = new Map<Following, AbortController>();
@@ -139,6 +153,98 @@ export class TaskRunner {
     });
   }
 
+  /** Join the actual turn and workspace teardown before reporting a result to the scheduler. */
+  async runWorkflowNode({
+    node,
+    project,
+    prompt,
+    signal,
+    onTask,
+  }: WorkflowLaunch): Promise<WorkflowOutcome> {
+    const { ctx } = this;
+    const ownerOnly = requiresOwnerRequest(node.profileId);
+    if (ownerOnly && (node.needs.length || node.retries || prompt !== node.prompt)) {
+      return { status: "failed", error: "This profile requires the owner's independent request." };
+    }
+    const stopped = (): WorkflowOutcome => ({ status: "failed", error: "Workflow task stopped." });
+    if (signal.aborted || this.stopping) return stopped();
+    const attempt: WorkflowAttempt = { abort: new AbortController(), prompted: false, onTask };
+    const stop = () => {
+      if (attempt.task) this.endLater(attempt.task.task.id, ctx.texts.endedByOwner);
+      attempt.abort.abort();
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    let output = "";
+    let retryable = false;
+    try {
+      const { turn } = await this.startTask(
+        node.profileId,
+        project,
+        ownerOnly ? node.prompt : node.title,
+        prompt,
+        node.model,
+        [],
+        [],
+        "herder",
+        false,
+        attempt,
+      );
+      const result = await turn;
+      const f = attempt.task;
+      if (
+        !f ||
+        f.ended ||
+        f.failed ||
+        !f.finished ||
+        result.stopReason !== "end_turn" ||
+        (f.report !== undefined && f.report.state !== "ready")
+      ) {
+        attempt.problem ??= "The agent did not complete the task.";
+      } else {
+        output = ctx.store.memory.redact(f.turn.text.trim() || f.report?.summary.trim() || "");
+        if (!output) attempt.problem ??= "The agent returned no result.";
+      }
+    } catch (error) {
+      // Only a launch failure before a session exists can be retried unattended.
+      retryable =
+        !attempt.prompted &&
+        !attempt.problem &&
+        (error instanceof AgentSpawnError ||
+          (error instanceof AcpTimeoutError && error.stage === "initialize"));
+      attempt.problem ??= attempt.prompted
+        ? "The agent turn failed."
+        : "The agent could not start.";
+    } finally {
+      signal.removeEventListener("abort", stop);
+      const f = attempt.task;
+      if (f) {
+        try {
+          if (!f.ended) await this.endTask(f.task.id, ctx.texts.runFinished);
+          await this.ending.get(f);
+        } catch {
+          attempt.problem = "Task cleanup failed.";
+          retryable = false;
+        } finally {
+          this.workflows.delete(f);
+        }
+      }
+    }
+    if (signal.aborted || this.stopping || attempt.task?.endedWhy === ctx.texts.endedByOwner)
+      return stopped();
+    if (attempt.syncFailed) return { status: "failed", error: "Workspace synchronization failed." };
+    if (attempt.problem)
+      return { status: "failed", error: attempt.problem, ...(retryable ? { retryable } : {}) };
+    const conflicts = attempt.task?.workspace?.conflicts;
+    if (conflicts?.length) {
+      return {
+        status: "conflict",
+        conflicts: conflicts.map((file) => ctx.store.memory.redact(file)),
+        output,
+      };
+    }
+    return { status: "succeeded", output };
+  }
+
   /**
    * Starts an agent and a session for a task and sends the owner's text as the first prompt.
    * Returns once the session exists; `turn` settles when the first turn ends.
@@ -153,9 +259,10 @@ export class TaskRunner {
     allowed: readonly OutboundStep[] = [],
     from: PromptFrom = "owner",
     delegatedByLiveOwner = false,
+    workflow?: WorkflowAttempt,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
     if (this.stopping) return Promise.reject(new Error("AgentHerd is stopping"));
-    const abort = new AbortController();
+    const abort = workflow?.abort ?? new AbortController();
     const pending = this.startFresh(
       profileId,
       cwd,
@@ -167,6 +274,7 @@ export class TaskRunner {
       from,
       abort,
       delegatedByLiveOwner,
+      workflow,
     ).finally(() => {
       if (launch.task !== undefined) this.startingTasks.delete(launch.task);
       this.starting.delete(abort);
@@ -187,6 +295,7 @@ export class TaskRunner {
     from: PromptFrom,
     abort: AbortController,
     delegatedByLiveOwner: boolean,
+    workflow?: WorkflowAttempt,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
     const { signal } = abort;
     signal.throwIfAborted();
@@ -196,7 +305,8 @@ export class TaskRunner {
     const modelStart = ctx.clock.now().getTime();
     // An agent with its own models (Antigravity, ADR 0104) takes the owner's model by name.
     const own = found.ownModels === true;
-    if (!own) model = await this.configuredModel(profileId, model);
+    if (!own) model = await this.configuredModel(profileId, model, workflow?.abort.signal);
+    signal.throwIfAborted();
     let profile = found;
     if (model !== undefined && !own) {
       if (ctx.opts.agentModels === undefined) throw new Error("no model list to choose from");
@@ -205,10 +315,14 @@ export class TaskRunner {
     const sessionId = randomUUID();
     signal.throwIfAborted();
     const workspaceStart = ctx.clock.now().getTime();
-    const { workspace, degraded } = await this.workspaceFor(sessionId, cwd);
+    const { workspace, degraded } = await this.workspaceFor(sessionId, cwd, workflow !== undefined);
     if (signal.aborted) {
       await ctx.workspaces.remove(workspace);
       signal.throwIfAborted();
+    }
+    if (workflow && workspace.kind !== (cwd === undefined ? "scratch" : "copy")) {
+      workflow.problem = "An isolated Git worktree is required for a workflow project.";
+      throw new Error(workflow.problem);
     }
     const now = ctx.clock.now().toISOString();
     const f: Following = {
@@ -243,16 +357,21 @@ export class TaskRunner {
       ...(delegatedByLiveOwner && !this.stopping ? { ownerAttempt: new AbortController() } : {}),
       starting: true,
     };
+    if (workflow) {
+      workflow.task = f;
+      this.workflows.set(f, workflow);
+    }
     ctx.following.set(sessionId, f);
     // Pull requests the owner names in the request are followed for this task (ADR 0051).
-    ctx
-      .github()
-      ?.handed(
-        sessionId,
-        requiresOwnerRequest(profileId) || prompt === ownerText
-          ? prompt
-          : `${ownerText}\n${prompt}`,
-      );
+    if (!workflow)
+      ctx
+        .github()
+        ?.handed(
+          sessionId,
+          requiresOwnerRequest(profileId) || prompt === ownerText
+            ? prompt
+            : `${ownerText}\n${prompt}`,
+        );
     ctx.registry.add(sessionId, profile.id, f.cwd);
     ctx.board.changed();
 
@@ -266,6 +385,10 @@ export class TaskRunner {
     if (!own) trace.completed("model", modelStart, workspaceStart);
     trace.completed("workspace", workspaceStart, Date.parse(now), degraded);
     try {
+      // Keep the origin even if a retry supersedes this attempt or the run ages out.
+      if (workflow) ctx.store.setState(`workflow.task.${sessionId}`, true);
+      workflow?.onTask(sessionId);
+      signal.throwIfAborted();
       trace.phase("initialize");
       const connection = await this.startConnection(profile, f.cwd, signal);
       if (f.ended || signal.aborted) {
@@ -337,7 +460,11 @@ export class TaskRunner {
   }
 
   /** Hosts with a model list never launch an agent with its native defaults. */
-  private async configuredModel(profileId: string, asked?: string): Promise<string | undefined> {
+  private async configuredModel(
+    profileId: string,
+    asked?: string,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
     const models = this.ctx.opts.agentModels;
     // Bare core integrations without a model provider retain their existing contract.
     if (models === undefined) {
@@ -352,7 +479,25 @@ export class TaskRunner {
     }
     for (const choice of models.list()) {
       if (!choice.agents.includes(profileId)) continue;
-      if (models.check !== undefined && !(await models.check(choice.ref)).ok) continue;
+      if (models.check !== undefined) {
+        signal?.throwIfAborted();
+        const checked = models.check(choice.ref);
+        if (signal === undefined) {
+          if (!(await checked).ok) continue;
+        } else {
+          let abort: (() => void) | undefined;
+          const cancelled = new Promise<never>((_, reject) => {
+            abort = () => reject(signal.reason);
+            signal.addEventListener("abort", abort, { once: true });
+            if (signal.aborted) abort();
+          });
+          try {
+            if (!(await Promise.race([checked, cancelled])).ok) continue;
+          } finally {
+            if (abort) signal.removeEventListener("abort", abort);
+          }
+        }
+      }
       return choice.ref;
     }
     throw new Error(
@@ -367,11 +512,18 @@ export class TaskRunner {
   private async workspaceFor(
     taskId: string,
     cwd: string | undefined,
+    workflow = false,
   ): Promise<{ workspace: TaskWorkspace; degraded: boolean }> {
     const { ctx } = this;
     try {
       const workspace = await ctx.workspaces.create(taskId, cwd, {
-        inplace: ctx.opts.taskCopies === false,
+        inplace: !workflow && ctx.opts.taskCopies === false,
+        ...(workflow
+          ? {
+              // Git snapshots the entire repository, even if the owner selected a nested folder.
+              validateRoot: (top: string) => validateWorkflowProject(top, ctx.opts.home),
+            }
+          : {}),
       });
       return { workspace, degraded: false };
     } catch (error) {
@@ -388,10 +540,15 @@ export class TaskRunner {
   /** Before a turn: the owner's newer changes go into the task's copy. */
   private async syncIn(f: Following): Promise<void> {
     const ws = f.workspace;
-    if (ws?.kind !== "copy" || ws.root === undefined || !existsSync(ws.root)) return;
+    if (ws?.kind !== "copy") return;
+    const workflow = this.workflows.get(f);
+    if (!workflow && (!ws.root || !existsSync(ws.root))) return;
     const trace = this.traces.get(f);
     trace?.phase("workspace");
     try {
+      if (!ws.root || !existsSync(ws.root)) {
+        throw new Error("Missing workflow worktree");
+      }
       await this.ctx.workspaces.beforeTurn(ws, f.task.id);
       saveTask(this.ctx, f);
       trace?.endPhase();
@@ -402,6 +559,10 @@ export class TaskRunner {
         step: "before-turn",
         message: (error as Error).message,
       });
+      if (workflow) {
+        workflow.syncFailed = true;
+        throw error;
+      }
     }
   }
 
@@ -422,7 +583,12 @@ export class TaskRunner {
   private async syncOut(f: Following): Promise<string[]> {
     const { ctx } = this;
     const ws = f.workspace;
-    if (ws?.kind !== "copy" || ws.root === undefined || !existsSync(ws.root)) return [];
+    if (ws?.kind !== "copy") return [];
+    const workflow = this.workflows.get(f);
+    if (!ws.root || !existsSync(ws.root)) {
+      if (workflow) workflow.syncFailed = true;
+      return [];
+    }
     const trace = this.traces.get(f);
     trace?.phase("sync");
     try {
@@ -434,6 +600,7 @@ export class TaskRunner {
       trace?.endPhase();
       return conflicts;
     } catch (error) {
+      if (workflow) workflow.syncFailed = true;
       trace?.phaseError(error);
       const message = (error as Error).message;
       ctx.store.audit("workspace.error", { taskId: f.task.id, step: "after-turn", message });
@@ -476,10 +643,15 @@ export class TaskRunner {
   private async closeWorkspace(f: Following): Promise<void> {
     const ws = f.workspace;
     if (ws?.kind !== "copy") return;
+    const workflow = this.workflows.get(f);
+    // A failed copy-back can leave the only version of a task's work in this directory.
+    if (workflow?.syncFailed && workflow.prompted) return;
     await this.tellConflicts(f, await this.syncOut(f));
+    if (workflow?.syncFailed && workflow.prompted) return;
     try {
       await this.ctx.workspaces.remove(ws);
     } catch (error) {
+      if (workflow) workflow.syncFailed = true;
       this.ctx.store.audit("workspace.error", {
         taskId: f.task.id,
         step: "remove",
@@ -535,6 +707,17 @@ export class TaskRunner {
     if (this.stopping) return Promise.reject(new Error("AgentHerd is stopping"));
     const f = this.ctx.following.get(taskId);
     if (f === undefined) return Promise.reject(new Error(`unknown task ${taskId}`));
+    const workflow = this.workflows.has(f);
+    if (workflow && !first) return Promise.reject(new Error("A workflow owns this task turn"));
+    if (
+      !first &&
+      f.ended &&
+      from !== "owner" &&
+      !ownerAuthorized &&
+      this.ctx.store.getState<boolean>(`workflow.task.${taskId}`) === true
+    ) {
+      return Promise.reject(new Error("Only an owner request can reopen a workflow task"));
+    }
     if (first && f.ended)
       return Promise.reject(new Error(f.endedWhy ?? "task ended during startup"));
     if (!first && requiresOwnerRequest(f.profile.id) && from !== "owner" && !ownerAuthorized) {
@@ -543,7 +726,7 @@ export class TaskRunner {
     }
     const ownerAttempt = first ? f.ownerAttempt : undefined;
     if (!first) f.ownerAttempt?.abort();
-    const forOwner = from !== "pull-request";
+    const forOwner = !workflow && from !== "pull-request";
     const trigger = forOwner ? this.takeOwnerMessage() : undefined;
     if (forOwner) this.ctx.github()?.handed(taskId, text);
     // Pull request news that waited for the owner goes along with their message (ADR 0062).
@@ -1344,6 +1527,7 @@ export class TaskRunner {
       this.turns.delete(f);
       f.busy = false;
     }
+    if (this.workflows.has(f)) return;
     if (f.ended) {
       await this.tellUntold(f);
       return;
@@ -1381,7 +1565,7 @@ export class TaskRunner {
       switched: false,
       error: failure instanceof Error ? failure : new Error("agent failed"),
     } as const;
-    if (interrupted(failure)) return original;
+    if (this.workflows.has(f) || interrupted(failure)) return original;
     const why = original.error.message;
     const { ctx } = this;
     const models = ctx.opts.agentModels;
@@ -1661,6 +1845,7 @@ export class TaskRunner {
   ): Promise<RunResult> {
     const { ctx } = this;
     const sessionId = f.task.id;
+    const workflow = this.workflows.get(f);
     const { connection, agentSessionId } = f;
     if (connection === undefined || agentSessionId === undefined) {
       throw new Error(`task ${sessionId} has no session`);
@@ -1716,6 +1901,7 @@ export class TaskRunner {
       let stopReason: RunResult["stopReason"];
       try {
         trace.phase("prompt");
+        if (workflow) workflow.prompted = true;
         ({ stopReason } = await connection.prompt(
           agentSessionId,
           prompt,
@@ -1742,7 +1928,7 @@ export class TaskRunner {
         setReport(ctx, f, ctx.texts.relayed(firstLine(reply)));
         await say(ctx, whole.trim() === "" ? ctx.texts.noReply : whole, f.task.title);
         ctx.store.audit("relay.reply", { taskId: sessionId, stopReason });
-      } else if (!this.stillRunning(f, wake)) {
+      } else if (workflow || !this.stillRunning(f, wake)) {
         trace.phase("report");
         // The owner already got the agent's own report of this turn when it came.
         const told = f.report !== undefined && f.notified === f.report;
@@ -1750,26 +1936,35 @@ export class TaskRunner {
           ctx,
           f,
           reply,
-          () =>
-            askSummary(
-              ctx,
-              async (summary) => {
-                const blocked = this.sendError(f, connection, agentSessionId);
-                if (blocked !== undefined) throw blocked;
-                await connection.prompt(agentSessionId, summary);
-              },
-              f,
-            ),
+          workflow
+            ? async () => ({ text: "", toolCalls: 0 })
+            : () =>
+                askSummary(
+                  ctx,
+                  async (summary) => {
+                    const blocked = this.sendError(f, connection, agentSessionId);
+                    if (blocked !== undefined) throw blocked;
+                    await connection.prompt(agentSessionId, summary);
+                  },
+                  f,
+                ),
           !told,
         );
-        if (back !== undefined) this.queueSendBack(f, back.prompt);
+        if (back !== undefined) {
+          if (workflow) workflow.problem = "The task result needs a follow-up.";
+          else this.queueSendBack(f, back.prompt);
+        }
       }
       trace.endPhase();
       await this.tellConflicts(f, conflicts);
       // Pull requests the agent opened or wrote on are looked at (ADR 0047).
-      ctx
-        .github()
-        ?.turnEnded(sessionId, `${reply}\n${ctx.following.get(sessionId)?.report?.summary ?? ""}`);
+      if (!workflow)
+        ctx
+          .github()
+          ?.turnEnded(
+            sessionId,
+            `${reply}\n${ctx.following.get(sessionId)?.report?.summary ?? ""}`,
+          );
       return { sessionId, stopReason };
     } catch (error) {
       // Ending a task closes its agent, which fails the running turn; report why it ended, not

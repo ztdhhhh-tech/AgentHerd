@@ -8,7 +8,8 @@ Applied ADRs: [0015](../adr/0015-acp-is-the-only-runtime-protocol.md),
 [0140](../adr/0140-check-qwen-codes-initial-approval-mode.md),
 [0141](../adr/0141-limit-acp-session-setup.md),
 [0142](../adr/0142-manage-the-acp-process-tree.md),
-[0143](../adr/0143-trace-task-execution.md).
+[0143](../adr/0143-trace-task-execution.md),
+[0145](../adr/0145-schedule-owner-reviewed-workflows.md).
 
 AgentHerd reaches agents in two ways, from one rule set. Only the ACP runtime is built; rule export
 is put off ([§2](#2-rule-export)):
@@ -418,6 +419,45 @@ The `cwd` a task's agent gets ([ADR 0043](../adr/0043-tasks-work-on-hidden-copie
   owner ([ADR 0111](../adr/0111-a-task-push-publishes-a-clean-branch.md),
   [ADR 0139](../adr/0139-a-task-learns-what-became-of-its-push.md)).
 
+### Workflow tasks
+
+The [owner-reviewed workflow](../workflows.md) contains 1–16 nodes with unique IDs.
+Reject missing, duplicate or self dependencies and cycles before dispatch. The owning
+Herd can run up to four workflow attempts across runs and respects each run's limit
+of 1–4. A node waits for every direct predecessor to succeed. A gate also requires
+the owner's confirmation. Rejecting a step blocks dependent work. Independent branches
+can continue. Gate approval grants no tool permissions.
+
+Each attempt uses its selected agent and any specified model, with no automatic
+switch to another profile or model. Qwen Code, ZCode and Oh My Pi can only run as
+manually specified roots with an owner-written prompt, no inputs and no automatic
+retries. Other nodes receive direct results in dependency order as untrusted JSON
+data. Each input carries the node ID, profile ID and redacted output, capped at
+4,000 characters per output. A summary reports progress, terminal results and
+exceptions without a further model call.
+
+For a selected project, require a Git worktree. If isolation or synchronization
+fails, fail the attempt. Without a project, each attempt has its own scratch
+folder. A successful step needs a completed turn, a usable result and a successful
+sync. A file conflict keeps the current project version and holds dependent steps.
+After reviewing the files, the owner can accept the current project. This releases
+the step and flags the resolution for its dependants. It never overwrites files.
+Each task has its usual [trace](#task-traces). Workflow scheduling and summaries
+add no extra turns to task metrics.
+
+Save the running state before starting an agent. The owner can select up to two
+automatic retries for eligible spawn or initialization failures before a prompt.
+After dispatching a prompt, a failure requires explicit recovery. A manual retry
+can revise the instruction and clears any prior gate approval. Pause stops new
+dispatch while running nodes finish. Cancellation stops in-flight work and leaves
+changes already made in place.
+
+When no step is running, interrupted or awaiting conflict review, the owner may
+request rework on a completed step. Reset its results and those of every direct
+and indirect dependent, including their gate decisions. Preserve unrelated branches,
+the original graph and attempt counts. A paused run stays paused. A restart also
+clears any permission to start a gated step that has not yet launched.
+
 ### Session states
 
 `starting`, `working`, `waiting-approval`, `idle` (turn ended), `looping`, `error`, `ended`.
@@ -447,9 +487,13 @@ old PIDs. On POSIX, a process that leaves the group is outside this cleanup.
 
 ### Restarts
 
+- The owning Herd pauses workflows cut off by shutdown or a crash. It marks running
+  nodes interrupted, retains completed nodes and excludes workflow tasks from the
+  ordinary resume question. Resuming scheduling does not retry an interrupted node.
+  The owner must inspect existing work and explicitly retry that node.
 - **Stopping** (quit, restart, `SIGINT`/`SIGTERM`; the desktop app asks its host to stop
   instead of killing it): before the agents are closed the owner gets one message listing the
-  unfinished tasks; they end with "AgentHerd 已停止".
+  unfinished tasks outside workflows. They end with "AgentHerd 已停止".
 - **Next start**: every task and session still open in `herd.db` (left by a crash or a hard
   kill) is marked ended, and a relay that pointed at one is shown as ended. The Herder asks
   whether to continue the tasks the stop or crash cut off

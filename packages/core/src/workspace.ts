@@ -218,7 +218,12 @@ export class Workspaces {
   async create(
     taskId: string,
     dir: string | undefined,
-    options: { inplace?: boolean; previous?: TaskWorkspace } = {},
+    options: {
+      inplace?: boolean;
+      previous?: TaskWorkspace;
+      /** Called before copying any files, including when the project is a subdirectory. */
+      validateRoot?: (top: string) => void;
+    } = {},
   ): Promise<TaskWorkspace> {
     const { previous } = options;
     if (previous?.kind === "scratch" || (dir === undefined && previous === undefined)) {
@@ -248,6 +253,7 @@ export class Workspaces {
     const root = this.rootFor(top, taskId);
     const cwd = join(root, rel);
     return this.locked(top, async () => {
+      options.validateRoot?.(top);
       if (existsSync(join(root, ".git")) && previous?.base !== undefined) {
         const links = await this.linkDeps(top, root);
         const start = previous.start ?? previous.base;
