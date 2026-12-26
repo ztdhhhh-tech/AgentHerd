@@ -3,8 +3,8 @@
 // <home>/models, from Hugging Face or its mirror. Until it is ready, or when it cannot load, search
 // uses keywords alone.
 
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { Embedder } from "@agentherd/core";
 
 export const EMBED_MODEL = "Xenova/bge-small-zh-v1.5";
@@ -20,18 +20,25 @@ type Extract = (
 
 export class LocalEmbedder implements Embedder {
   readonly model = EMBED_MODEL;
+  readonly dimensions = 512;
   private readonly dir: string;
   private readonly log: (line: string) => void;
+  private readonly localOnly: boolean;
   private extract: Extract | undefined;
   private loading: Promise<void> | undefined;
   private failedAt = 0;
 
-  constructor(home: string, log: (line: string) => void = () => {}) {
+  constructor(
+    home: string,
+    log: (line: string) => void = () => {},
+    options: { localOnly?: boolean } = {},
+  ) {
     this.dir = join(home, "models");
     this.log = log;
+    this.localOnly = options.localOnly === true;
   }
 
-  /** Starts loading (and downloading, the first time) in the background. */
+  /** Starts loading in the background. Only the default mode can download a missing model. */
   warm(): void {
     void this.load();
   }
@@ -56,6 +63,7 @@ export class LocalEmbedder implements Embedder {
   }
 
   private async tryLoad(): Promise<void> {
+    if (this.localOnly) return this.loadLocal();
     let lib: typeof import("@huggingface/transformers");
     try {
       lib = await import("@huggingface/transformers");
@@ -79,6 +87,33 @@ export class LocalEmbedder implements Embedder {
       }
     }
     this.fail("no model host answered; memory search uses keywords only");
+  }
+
+  /** A benchmark must use the requested cache without changing the host's global settings. */
+  private async loadLocal(): Promise<void> {
+    const modelDir = resolve(this.dir, EMBED_MODEL);
+    const files = [
+      "config.json",
+      "tokenizer.json",
+      "tokenizer_config.json",
+      "onnx/model_quantized.onnx",
+    ];
+    if (!files.every((file) => existsSync(join(modelDir, file)))) {
+      this.fail("local vector model is missing or incomplete");
+      return;
+    }
+    try {
+      const { pipeline } = await import("@huggingface/transformers");
+      const pipe = await pipeline("feature-extraction", modelDir, {
+        dtype: "q8",
+        cache_dir: this.dir,
+        local_files_only: true,
+      });
+      this.extract = pipe as unknown as Extract;
+      this.failedAt = 0;
+    } catch {
+      this.fail("cannot load the local vector model");
+    }
   }
 
   private fail(why: string): void {

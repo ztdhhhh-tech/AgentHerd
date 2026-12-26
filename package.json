@@ -9,6 +9,7 @@
   "scripts": {
     "acp:compat": "node scripts/acp-compat/cli.ts",
     "agent:eval": "node scripts/agent-evals/cli.ts",
+    "memory:eval": "node scripts/memory-evals/cli.ts",
     "check": "node scripts/check-lines.ts && biome check . && tsc --noEmit -p scripts && pnpm -r --parallel typecheck",
     "test": "vitest run",
     "format": "biome format --write ."

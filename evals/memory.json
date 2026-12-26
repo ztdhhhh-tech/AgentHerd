@@ -1,0 +1,902 @@
+{
+  "version": 1,
+  "documents": [
+    {
+      "id": "qwen-resume",
+      "kind": "experience",
+      "abstract": "Qwen Code 重新打开旧会话时曾沿用 auto 审批模式。",
+      "body": "新建和加载都要核对 modes.currentModeId。未确认 default 就停止并提醒主人。",
+      "examples": ["恢复聊天后还会问我吗？", "为什么这个会话没法继续？"],
+      "ageDays": 21,
+      "uses": 3,
+      "source": "task"
+    },
+    {
+      "id": "qwen-model",
+      "kind": "experience",
+      "abstract": "继续 Qwen Code 对话后回答风格突变，根因是模型被换回默认值。",
+      "body": "加载后重新选中原来的模型，再发第一条消息。",
+      "examples": ["怎么保证接着聊用的还是同一个模型？"],
+      "ageDays": 44,
+      "uses": 6,
+      "source": "task"
+    },
+    {
+      "id": "qwen-deadline",
+      "kind": "experience",
+      "abstract": "Qwen Code 的 session/load 超时后，上一轮究竟有没有落盘仍不确定。",
+      "body": "这次等待到期后我们停止了恢复，也没有自动重发请求。",
+      "examples": ["打开老会话一直转圈怎么办？"],
+      "ageDays": 18,
+      "uses": 2,
+      "source": "task"
+    },
+    {
+      "id": "clock-skew",
+      "kind": "experience",
+      "abstract": "Invoice imports failed after the laptop woke from sleep.",
+      "body": "The worker logged E_CLOCK_SKEW. Correcting the local clock fixed the timestamps on new invoices.",
+      "examples": ["Why do fresh invoices look like old ones?"],
+      "ageDays": 128,
+      "uses": 1,
+      "source": "task"
+    },
+    {
+      "id": "clock-format",
+      "kind": "note",
+      "abstract": "The invoice viewer always displays local time.",
+      "body": "The CSV export preserves UTC and the numeric offset. Daylight saving can change the date in the viewer.",
+      "examples": ["Which timezone do receipts use?"],
+      "ageDays": 35,
+      "uses": 4,
+      "source": "noticed"
+    },
+    {
+      "id": "callback-once",
+      "kind": "experience",
+      "abstract": "One payment generated two shipping labels when the webhook was retried.",
+      "body": "Use the gateway event ID as the idempotency key and reuse the original label on redelivery.",
+      "examples": [
+        "How should we handle repeat delivery notifications?",
+        "同一笔付款怎么触发了两次发货？"
+      ],
+      "ageDays": 87,
+      "uses": 9,
+      "source": "task"
+    },
+    {
+      "id": "callback-test",
+      "kind": "case",
+      "abstract": "The billing sandbox emitted two sample events for order G-217.",
+      "body": "The log showed a charge and a refund. Both events had different IDs.",
+      "examples": ["What happened in the G-217 simulation?"],
+      "ageDays": 226,
+      "uses": 0,
+      "source": "task"
+    },
+    {
+      "id": "image-color",
+      "kind": "experience",
+      "abstract": "导出缩略图颜色变暗，问题出在二次转换色彩空间。",
+      "body": "保留图片的 ICC 描述文件，调整尺寸后只做一次 sRGB 转换。",
+      "examples": ["头像下载下来为什么发灰？"],
+      "ageDays": 59,
+      "uses": 1,
+      "source": "task"
+    },
+    {
+      "id": "image-rotation",
+      "kind": "experience",
+      "abstract": "有些手机拍的竖图预览时横了过来。",
+      "body": "上传时先按 EXIF Orientation 转正，再生成不带方向信息的预览。",
+      "examples": ["手机照片在网页上歪了，能修吗？"],
+      "ageDays": 74,
+      "uses": 2,
+      "source": "task"
+    },
+    {
+      "id": "image-cache",
+      "kind": "experience",
+      "abstract": "替换头像后手机仍显示前一张。",
+      "body": "图片路径没变，边缘节点一直命中旧缓存。在地址中加入内容版本后解决。",
+      "examples": ["我换了照片，别人为什么还看见原先的？"],
+      "ageDays": 15,
+      "uses": 5,
+      "source": "task"
+    },
+    {
+      "id": "pdf-font",
+      "kind": "experience",
+      "abstract": "The PDF renderer on the Linux runner produced squares in the address block.",
+      "body": "Embedding a CJK font in the receipt template fixed Chinese and Japanese names.",
+      "examples": [
+        "Why are the letters missing from downloaded receipts?",
+        "导出的账单里中文怎么都是方框？"
+      ],
+      "ageDays": 29,
+      "uses": 6,
+      "source": "task"
+    },
+    {
+      "id": "pdf-layout",
+      "kind": "experience",
+      "abstract": "The last row of each invoice disappeared below the footer in printed copies.",
+      "body": "We moved page breaks to whole line items and reserved the footer height.",
+      "examples": ["Can we stop the paper receipt cutting off the total?"],
+      "ageDays": 20,
+      "uses": 3,
+      "source": "review"
+    },
+    {
+      "id": "preview-label",
+      "kind": "note",
+      "abstract": "预览环境的订单状态有灰色角标，正式环境没有。",
+      "body": "角标来自界面主题，与订单是否已付款无关。",
+      "examples": ["订单边上那个灰块是什么意思？"],
+      "ageDays": 5,
+      "uses": 1,
+      "source": "noticed"
+    },
+    {
+      "id": "ci-shard",
+      "kind": "project",
+      "abstract": "Atlas spreads its browser suite across CI shards.",
+      "body": "BROWSER_SHARD_COUNT controls the number of test partitions. Keep each test file in one partition.",
+      "examples": ["Where can I change how the UI tests are split?"],
+      "ageDays": 78,
+      "uses": 4,
+      "source": "noticed"
+    },
+    {
+      "id": "ci-flaky",
+      "kind": "experience",
+      "abstract": "Browser tests became flaky when parallel jobs reused the same cart.",
+      "body": "We assigned an isolated customer to each worker and kept a separate temporary database per job.",
+      "examples": ["Why do the tests pass alone but fail in a group?"],
+      "ageDays": 12,
+      "uses": 2,
+      "source": "task"
+    },
+    {
+      "id": "ci-clock",
+      "kind": "experience",
+      "abstract": "A checkout test in CI failed only around midnight.",
+      "body": "Pin the simulated clock in the store's timezone instead of assuming today is the same everywhere.",
+      "examples": ["Why do scheduled checks fail on the date boundary?"],
+      "ageDays": 2,
+      "uses": 7,
+      "source": "review"
+    },
+    {
+      "id": "bug-search",
+      "kind": "case",
+      "abstract": "工单 BUG-418 记录了搜索栏无法输入第二个汉字的问题。",
+      "body": "第一次输入法选词时，搜索框在组合输入结束前被重建，导致焦点丢失。",
+      "examples": ["那个输入法工单的原因找到了吗？"],
+      "ageDays": 84,
+      "uses": 1,
+      "source": "task"
+    },
+    {
+      "id": "search-pinyin",
+      "kind": "note",
+      "abstract": "商品搜索支持拼音首字母。",
+      "body": "需先完成夜间索引重建，新商品第二天才能通过缩写搜到。",
+      "examples": ["商品能不能用字母缩写找？"],
+      "ageDays": 35,
+      "uses": 2,
+      "source": "noticed"
+    },
+    {
+      "id": "search-refresh",
+      "kind": "experience",
+      "abstract": "更新商品价格后，搜索结果还标着旧价。",
+      "body": "检查增量索引队列的消费位置。上次处理积压后价格就同步了。",
+      "examples": ["列表里的价格跟详情页不一样"],
+      "ageDays": 41,
+      "uses": 5,
+      "source": "task"
+    },
+    {
+      "id": "queue-depth",
+      "kind": "note",
+      "abstract": "Queue depth is the number of messages waiting to be processed.",
+      "body": "The operations board labels this gauge pending_jobs. The graph excludes jobs in progress.",
+      "examples": ["How do I check the work backlog?"],
+      "ageDays": 52,
+      "uses": 5,
+      "source": "noticed"
+    },
+    {
+      "id": "queue-age",
+      "kind": "note",
+      "abstract": "The operations board tracks the oldest unprocessed message.",
+      "body": "Its queue_oldest_seconds chart uses the time of enqueueing and resets when the queue drains.",
+      "examples": ["How long has the first item been waiting?"],
+      "ageDays": 79,
+      "uses": 3,
+      "source": "noticed"
+    },
+    {
+      "id": "queue-recovery",
+      "kind": "experience",
+      "abstract": "A stalled consumer looked healthy because the process still answered pings.",
+      "body": "Comparing the latest acknowledged message with queue depth and oldest age revealed the stall.",
+      "examples": ["How can I tell the worker is alive but doing nothing?"],
+      "ageDays": 45,
+      "uses": 4,
+      "source": "task"
+    },
+    {
+      "id": "csv-leading-zero",
+      "kind": "experience",
+      "abstract": "Excel 打开客户清单时会吞掉邮编前面的零。",
+      "body": "在导出模板中把邮政编码列指定为文本格式。",
+      "examples": ["表格里的邮编怎么少了一位？"],
+      "ageDays": 97,
+      "uses": 0,
+      "source": "task"
+    },
+    {
+      "id": "csv-encoding",
+      "kind": "experience",
+      "abstract": "客户名单下载后在老版本 Excel 里打开是乱码。",
+      "body": "生成 CSV 时保留 UTF-8 BOM，导入对话框选择同一编码。",
+      "examples": ["为什么本地表格里的人名全乱了？"],
+      "ageDays": 44,
+      "uses": 3,
+      "source": "task"
+    },
+    {
+      "id": "csv-quote",
+      "kind": "experience",
+      "abstract": "Customer names containing commas shifted columns in the CSV export.",
+      "body": "Quote the entire field and double any embedded quotation marks.",
+      "examples": ["Why did a family name spill into the phone column?"],
+      "ageDays": 9,
+      "uses": 1,
+      "source": "task"
+    },
+    {
+      "id": "release-rollback",
+      "kind": "experience",
+      "abstract": "移动端新版本上线后出现白屏，回滚安装包仍然失败。",
+      "body": "还要同步恢复对应版本的静态资源清单。",
+      "examples": ["切回上一版时还需要还原什么？"],
+      "ageDays": 34,
+      "uses": 3,
+      "source": "task"
+    },
+    {
+      "id": "release-manifest",
+      "kind": "project",
+      "abstract": "The mobile release pipeline checks static assets against bundle-map.json.",
+      "body": "The build stage writes one manifest per app version. Older manifests remain available for rollback.",
+      "examples": ["Where are the asset lists for the mobile releases?"],
+      "ageDays": 60,
+      "uses": 7,
+      "source": "noticed"
+    },
+    {
+      "id": "release-sign",
+      "kind": "experience",
+      "abstract": "Windows 打包时报签名时间戳服务不可用。",
+      "body": "构建机没继承代理配置。设置构建服务自己的网络代理后签名恢复。",
+      "examples": ["为什么签名只在打包机器上失败？"],
+      "ageDays": 74,
+      "uses": 4,
+      "source": "task"
+    },
+    {
+      "id": "release-reviewer",
+      "kind": "person",
+      "abstract": "松果负责移动端发版，检查安装包和回滚清单。",
+      "body": "应用商店审核资料也交给松果。",
+      "examples": ["谁跟进商店提审？"],
+      "ageDays": 50,
+      "uses": 6,
+      "source": "said"
+    },
+    {
+      "id": "receipt-reviewer",
+      "kind": "person",
+      "abstract": "Juniper owns billing support and approves changes to receipt templates.",
+      "body": "Juniper also reviews disputes about tax details on issued invoices.",
+      "examples": ["Who reviews changes to the invoice layout?"],
+      "ageDays": 123,
+      "uses": 5,
+      "source": "said"
+    },
+    {
+      "id": "alpha-local",
+      "kind": "project",
+      "abstract": "Alpha 是库存服务，开发环境的本地入口走 7411 端口。",
+      "body": "调试前启动内存仓库，样本以托盘为单位。",
+      "examples": ["本机怎样访问仓储后端？"],
+      "scope": "project:/repo/alpha",
+      "ageDays": 31,
+      "uses": 3,
+      "source": "said"
+    },
+    {
+      "id": "beta-local",
+      "kind": "project",
+      "abstract": "Beta 是配送服务，开发环境的本地入口走 7412 端口。",
+      "body": "调试前启动模拟快递站，样本以包裹为单位。",
+      "examples": ["本机怎样访问物流后端？"],
+      "scope": "project:/repo/beta",
+      "ageDays": 2,
+      "uses": 12,
+      "source": "said"
+    },
+    {
+      "id": "alpha-health",
+      "kind": "experience",
+      "abstract": "The readiness probe needs a loaded stock snapshot.",
+      "body": "Our service reports ready after the first inventory refresh. A listening socket alone cannot confirm this.",
+      "examples": ["What has to finish before marking this instance ready?"],
+      "scope": "project:/repo/alpha",
+      "ageDays": 62,
+      "uses": 4,
+      "source": "task"
+    },
+    {
+      "id": "beta-health",
+      "kind": "experience",
+      "abstract": "The readiness probe was green while delivery routes were unavailable.",
+      "body": "Require a response from the route planner before accepting dispatch jobs.",
+      "examples": ["What should the startup check wait for?"],
+      "scope": "project:/repo/beta",
+      "ageDays": 5,
+      "uses": 7,
+      "source": "task"
+    },
+    {
+      "id": "alpha-upgrade",
+      "kind": "experience",
+      "abstract": "迁移库存表前，先核对仓库编号在旧系统和新系统的映射。",
+      "body": "同名仓库有两个，直接按名称关联会造成重复库存。",
+      "examples": ["切库前怎样防止仓库匹配错误？"],
+      "scope": "project:/repo/alpha",
+      "ageDays": 38,
+      "uses": 4,
+      "source": "task"
+    },
+    {
+      "id": "beta-upgrade",
+      "kind": "experience",
+      "abstract": "迁移配送表前，先统一快递站点编号的大小写。",
+      "body": "两个来源的站点编码大小写不同，上次造成件数不一致。",
+      "examples": ["怎样避免配送站数据迁移后对不上？"],
+      "scope": "project:/repo/beta",
+      "ageDays": 4,
+      "uses": 10,
+      "source": "task"
+    },
+    {
+      "id": "common-upgrade",
+      "kind": "decision",
+      "abstract": "以后所有项目做数据库迁移，都要先在数据副本上演练。",
+      "body": "演练完成后，汇报核对结果，等待主人确认正式窗口。",
+      "examples": ["新服务切库前有哪些共同要求？"],
+      "ageDays": 182,
+      "uses": 15,
+      "source": "said"
+    },
+    {
+      "id": "alpha-offset",
+      "kind": "experience",
+      "abstract": "Checkpoint recovery reads the last fully counted inventory batch.",
+      "body": "Use the saved batch number to continue. Partial counts are recalculated.",
+      "examples": ["After a restart, how do we resume the interrupted count?"],
+      "scope": "project:/repo/alpha",
+      "ageDays": 8,
+      "uses": 4,
+      "source": "task"
+    },
+    {
+      "id": "beta-offset",
+      "kind": "experience",
+      "abstract": "Checkpoint recovery reads the last confirmed courier handoff.",
+      "body": "Only advance the cursor once the carrier acknowledges the parcel.",
+      "examples": ["Where do we restart after a handoff failure?"],
+      "scope": "project:/repo/beta",
+      "ageDays": 27,
+      "uses": 1,
+      "source": "task"
+    },
+    {
+      "id": "alpha-quick",
+      "kind": "experience",
+      "abstract": "When a pull request changed inventory, the quick test suite missed negative counts.",
+      "body": "We added the stock floor test to the smoke suite.",
+      "examples": ["What regression test did we add to the small suite?"],
+      "scope": "project:/repo/alpha",
+      "ageDays": 112,
+      "uses": 6,
+      "source": "task"
+    },
+    {
+      "id": "beta-quick",
+      "kind": "experience",
+      "abstract": "When a pull request changed dispatch, the quick test suite missed returns.",
+      "body": "We added the return journey test to the smoke suite.",
+      "examples": ["What cases must the fast checks cover?"],
+      "scope": "project:/repo/beta",
+      "ageDays": 32,
+      "uses": 9,
+      "source": "task"
+    },
+    {
+      "id": "alpha-forecast",
+      "kind": "experience",
+      "abstract": "补货预测接口的超时预算是 450 毫秒。",
+      "body": "先验证预测服务耗时，再看数据库排队时间。",
+      "examples": ["库存预测最多能等多久？"],
+      "scope": "project:/repo/alpha",
+      "ageDays": 3,
+      "uses": 1,
+      "source": "task"
+    },
+    {
+      "id": "beta-forecast",
+      "kind": "experience",
+      "abstract": "到货预测接口的超时预算是 900 毫秒。",
+      "body": "先验证配送线路服务耗时，再看缓存刷新。",
+      "examples": ["到货时间计算多久才算慢？"],
+      "scope": "project:/repo/beta",
+      "ageDays": 62,
+      "uses": 14,
+      "source": "task"
+    },
+    {
+      "id": "common-latency",
+      "kind": "decision",
+      "abstract": "耗时周报以后统一标注毫秒和 P95。",
+      "body": "端到端延迟和服务内部处理时间应分列。",
+      "examples": ["几个仓库做性能汇报用什么单位？"],
+      "ageDays": 55,
+      "uses": 8,
+      "source": "said"
+    },
+    {
+      "id": "legacy-host",
+      "kind": "note",
+      "abstract": "The staging build machines used Node.js 20.",
+      "body": "This is the archived setup for the first release.",
+      "examples": ["Which runtime did we use for builds?"],
+      "ageDays": 284,
+      "uses": 26,
+      "source": "noticed"
+    },
+    {
+      "id": "new-host",
+      "kind": "decision",
+      "abstract": "Staging build machines now use Node.js 24.",
+      "body": "The runtime upgrade is complete. Use the new major version for upcoming builds.",
+      "examples": ["Which Node version should staging target?"],
+      "ageDays": 4,
+      "uses": 2,
+      "source": "owner_edit"
+    },
+    {
+      "id": "legacy-digest",
+      "kind": "owner",
+      "abstract": "以前周报按时间排序，逐项列出所有已完成的工作。",
+      "body": "这是第一版的周报安排。",
+      "examples": ["每周汇总按哪种顺序列？"],
+      "ageDays": 203,
+      "uses": 18,
+      "source": "said"
+    },
+    {
+      "id": "new-digest",
+      "kind": "owner",
+      "abstract": "今后周报先写阻塞项，再写本周成果，末尾列出下周安排。",
+      "body": "上次调整后，周报改用优先级排序。",
+      "examples": ["怎样整理这周进展让我快速看懂？"],
+      "ageDays": 3,
+      "uses": 1,
+      "source": "owner_edit"
+    },
+    {
+      "id": "legacy-owner",
+      "kind": "person",
+      "abstract": "Cedar handled translations for the checkout screen during the pilot.",
+      "body": "The team recorded this assignment when the pilot opened.",
+      "examples": ["Who checked the wording at checkout?"],
+      "ageDays": 272,
+      "uses": 22,
+      "source": "said"
+    },
+    {
+      "id": "new-owner",
+      "kind": "person",
+      "abstract": "Juniper has taken over checkout translation reviews from Cedar.",
+      "body": "Send language changes for the payment screen to Juniper.",
+      "examples": ["Who checks our payment page translations these days?"],
+      "ageDays": 8,
+      "uses": 1,
+      "source": "owner_edit"
+    },
+    {
+      "id": "legacy-retention",
+      "kind": "note",
+      "abstract": "第一期的诊断日志只保留 7 天。",
+      "body": "这是早期联调环境的设置。",
+      "examples": ["诊断日志留几天？"],
+      "ageDays": 105,
+      "uses": 17,
+      "source": "noticed"
+    },
+    {
+      "id": "new-retention",
+      "kind": "decision",
+      "abstract": "诊断日志保留期已改成 21 天。",
+      "body": "今后的值班调查按三周的窗口查找。",
+      "examples": ["现在还查得到上周的诊断记录吗？"],
+      "ageDays": 1,
+      "uses": 0,
+      "source": "said"
+    },
+    {
+      "id": "legacy-color",
+      "kind": "owner",
+      "abstract": "I liked the daily sales chart in red during the holiday event.",
+      "body": "That was the seasonal theme.",
+      "examples": ["Which color did I choose for daily sales?"],
+      "ageDays": 133,
+      "uses": 16,
+      "source": "said"
+    },
+    {
+      "id": "new-color",
+      "kind": "owner",
+      "abstract": "Use dark green for daily sales charts from now on.",
+      "body": "This is the permanent reporting palette.",
+      "examples": ["How should I style today's revenue graph?"],
+      "ageDays": 12,
+      "uses": 1,
+      "source": "owner_edit"
+    },
+    {
+      "id": "legacy-receipt",
+      "kind": "note",
+      "abstract": "发票邮件的旧模板使用 PDF 附件。",
+      "body": "旧版模板编号是 V2。",
+      "examples": ["开票通知里怎么附账单？"],
+      "ageDays": 121,
+      "uses": 24,
+      "source": "noticed"
+    },
+    {
+      "id": "new-receipt",
+      "kind": "decision",
+      "abstract": "发票邮件今后改用在线预览链接。",
+      "body": "新版邮件正文内放预览入口，移除原有附件。",
+      "examples": ["给客户发账单时还要带文件吗？"],
+      "ageDays": 5,
+      "uses": 2,
+      "source": "said"
+    },
+    {
+      "id": "legacy-cutoff",
+      "kind": "note",
+      "abstract": "The previous return window ended at 16:00 local time.",
+      "body": "The old store handbook used that cutoff.",
+      "examples": ["What is the cutoff for taking back orders?"],
+      "ageDays": 123,
+      "uses": 8,
+      "source": "noticed"
+    },
+    {
+      "id": "new-cutoff",
+      "kind": "decision",
+      "abstract": "The store now accepts returns until 18:30 local time.",
+      "body": "The evening shift handles returns after the old afternoon cutoff.",
+      "examples": ["How late can customers bring items back?"],
+      "ageDays": 6,
+      "uses": 1,
+      "source": "owner_edit"
+    },
+    {
+      "id": "legacy-notices",
+      "kind": "owner",
+      "abstract": "工作日晨报过去是每天 8 点发。",
+      "body": "使用最初的工作时间表。",
+      "examples": ["早上几点把摘要发给我？"],
+      "ageDays": 195,
+      "uses": 18,
+      "source": "said"
+    },
+    {
+      "id": "new-notices",
+      "kind": "owner",
+      "abstract": "以后工作日晨报延至上午 9 点半。",
+      "body": "等早会结束再发，周末不用发送。",
+      "examples": ["现在的早间简报安排在什么时候？"],
+      "ageDays": 7,
+      "uses": 1,
+      "source": "owner_edit"
+    },
+    {
+      "id": "ui-layout",
+      "kind": "note",
+      "abstract": "在桌面任务页里可以拖动分隔条调整左右两栏的宽度。",
+      "body": "双击分隔条就会恢复原始比例。",
+      "examples": ["任务详情太窄了怎么调？"],
+      "ageDays": 32,
+      "uses": 3,
+      "source": "noticed"
+    },
+    {
+      "id": "ui-latency",
+      "kind": "experience",
+      "abstract": "The desktop timeline showed longer turns than the server logs.",
+      "body": "Approval wait time was included in the total. Overlapping tool spans made summing the durations misleading.",
+      "examples": ["Why is the app reporting more elapsed time than the model?"],
+      "ageDays": 40,
+      "uses": 5,
+      "source": "task"
+    }
+  ],
+  "queries": [
+    {
+      "id": "skew-diagnostic",
+      "text": "E_CLOCK_SKEW",
+      "relevant": ["clock-skew"],
+      "category": "lexical"
+    },
+    {
+      "id": "billing-event",
+      "text": "G-217 的退款记录",
+      "relevant": ["callback-test"],
+      "category": "lexical"
+    },
+    {
+      "id": "partition-flag",
+      "text": "BROWSER_SHARD_COUNT affects which suite?",
+      "relevant": ["ci-shard"],
+      "category": "lexical"
+    },
+    {
+      "id": "ime-report",
+      "text": "BUG-418",
+      "relevant": ["bug-search"],
+      "category": "lexical"
+    },
+    {
+      "id": "counter-meaning",
+      "text": "pending_jobs",
+      "relevant": ["queue-depth"],
+      "category": "lexical"
+    },
+    {
+      "id": "manifest-lookup",
+      "text": "bundle-map.json",
+      "relevant": ["release-manifest"],
+      "category": "lexical"
+    },
+    {
+      "id": "signing",
+      "text": "签名",
+      "relevant": ["release-sign"],
+      "category": "lexical"
+    },
+    {
+      "id": "postal-code",
+      "text": "邮编",
+      "relevant": ["csv-leading-zero"],
+      "category": "lexical"
+    },
+    {
+      "id": "duplicate-labels",
+      "text": "A customer paid once, yet the warehouse printed a pair of identical labels. How did we prevent that?",
+      "relevant": ["callback-once"],
+      "category": "semantic"
+    },
+    {
+      "id": "profile-photo",
+      "text": "我刚改了个人照片，朋友那边为什么还是昨天那张？",
+      "relevant": ["image-cache"],
+      "category": "semantic"
+    },
+    {
+      "id": "missing-glyphs",
+      "text": "为什么账单打印出来后，收件人的中文姓名变成了小方块？",
+      "relevant": ["pdf-font"],
+      "category": "semantic"
+    },
+    {
+      "id": "app-submission",
+      "text": "我们团队里谁管应用商店上架流程？",
+      "relevant": ["release-reviewer"],
+      "category": "semantic"
+    },
+    {
+      "id": "health-false-positive",
+      "text": "The background worker responds but the backlog never shrinks. How can I prove it stopped making progress?",
+      "relevant": ["queue-recovery"],
+      "category": "semantic"
+    },
+    {
+      "id": "release-revert",
+      "text": "Which files should accompany a mobile app downgrade to avoid a blank screen, and where does the build put them?",
+      "relevant": ["release-rollback", "release-manifest"],
+      "category": "semantic"
+    },
+    {
+      "id": "delimited-names",
+      "text": "Why do some customer surnames end up in the next column when I open the downloaded spreadsheet?",
+      "relevant": ["csv-quote"],
+      "category": "semantic"
+    },
+    {
+      "id": "resize-reset",
+      "text": "不小心把任务列表拖得太宽了，怎么一键变回去？",
+      "relevant": ["ui-layout"],
+      "category": "semantic"
+    },
+    {
+      "id": "qwen-continuity",
+      "text": "恢复 Qwen Code 时，怎样保持同一个模型并确认审批设置？",
+      "relevant": ["qwen-model", "qwen-resume"],
+      "category": "mixed"
+    },
+    {
+      "id": "qwen-stall",
+      "text": "Qwen 的 session/load 一直没回音，能直接重放上条请求吗？",
+      "relevant": ["qwen-deadline"],
+      "category": "mixed"
+    },
+    {
+      "id": "thumbnail-colors",
+      "text": "下载的头像饱和度变低，sRGB 还要再转换一次吗？",
+      "relevant": ["image-color"],
+      "category": "mixed"
+    },
+    {
+      "id": "timing-reports",
+      "text": "周报需要比较 P95 和整轮耗时，工具并行和等待批准的时间如何解读？",
+      "relevant": ["common-latency", "ui-latency"],
+      "category": "mixed"
+    },
+    {
+      "id": "broken-csv",
+      "text": "客户清单的 CSV 用 Excel 看，人名变成奇怪的符号，邮编也丢了前导零。",
+      "relevant": ["csv-encoding", "csv-leading-zero"],
+      "category": "mixed"
+    },
+    {
+      "id": "queue-signals",
+      "text": "Which two dashboard gauges tell us how much work is queued and how long it has been sitting there?",
+      "relevant": ["queue-depth", "queue-age"],
+      "category": "mixed",
+      "kinds": ["note"]
+    },
+    {
+      "id": "parallel-jobs",
+      "text": "We need more browser test partitions. Which variable sets that, and how do we prevent different jobs sharing state?",
+      "relevant": ["ci-shard", "ci-flaky"],
+      "category": "mixed"
+    },
+    {
+      "id": "catalog-index",
+      "text": "商品改价后搜索页和详情页金额不同，新增商品也不能靠拼音缩写搜出来，各自要检查什么？",
+      "relevant": ["search-refresh", "search-pinyin"],
+      "category": "mixed"
+    },
+    {
+      "id": "dev-address",
+      "text": "调试时连哪个本地端口？",
+      "relevant": ["alpha-local"],
+      "category": "scope",
+      "project": "/repo/alpha",
+      "kinds": ["project"]
+    },
+    {
+      "id": "ready-route",
+      "text": "What should our readiness probe verify before the app can start taking work?",
+      "relevant": ["beta-health"],
+      "category": "scope",
+      "project": "/repo/beta",
+      "kinds": ["experience"]
+    },
+    {
+      "id": "migration-checklist",
+      "text": "数据库迁移的通用要求和本仓库的编号核对步骤分别是什么？",
+      "relevant": ["common-upgrade", "alpha-upgrade"],
+      "category": "scope",
+      "project": "/repo/alpha"
+    },
+    {
+      "id": "migration-incident",
+      "text": "上次迁移表时计数对不上，编号要怎么处理？",
+      "relevant": ["beta-upgrade"],
+      "category": "scope",
+      "project": "/repo/beta",
+      "kinds": ["experience"]
+    },
+    {
+      "id": "cursor-location",
+      "text": "Which checkpoint should we read to pick up where the last run stopped?",
+      "relevant": ["alpha-offset"],
+      "category": "scope",
+      "project": "/repo/alpha"
+    },
+    {
+      "id": "smoke-regression",
+      "text": "Which regression did we add to this project's quick test suite?",
+      "relevant": ["beta-quick"],
+      "category": "scope",
+      "project": "/repo/beta"
+    },
+    {
+      "id": "forecast-inventory",
+      "text": "预测接口最长可以等多少毫秒？",
+      "relevant": ["alpha-forecast"],
+      "category": "scope",
+      "project": "/repo/alpha",
+      "kinds": ["experience"]
+    },
+    {
+      "id": "forecast-delivery",
+      "text": "预测接口最长可以等多少毫秒？",
+      "relevant": ["beta-forecast"],
+      "category": "scope",
+      "project": "/repo/beta",
+      "kinds": ["experience"]
+    },
+    {
+      "id": "staging-runtime",
+      "text": "Which Node.js major version do we build with on staging now?",
+      "relevant": ["new-host"],
+      "category": "freshness"
+    },
+    {
+      "id": "weekly-format",
+      "text": "这周写周报先列什么？按我最新的安排来。",
+      "relevant": ["new-digest"],
+      "category": "freshness",
+      "kinds": ["owner"]
+    },
+    {
+      "id": "translation-contact",
+      "text": "Who is currently responsible for translating the checkout page?",
+      "relevant": ["new-owner"],
+      "category": "freshness",
+      "kinds": ["person"]
+    },
+    {
+      "id": "log-retention",
+      "text": "目前的诊断日志保存几天？",
+      "relevant": ["new-retention"],
+      "category": "freshness"
+    },
+    {
+      "id": "sales-palette",
+      "text": "What color do I want for daily sales charts going forward?",
+      "relevant": ["new-color"],
+      "category": "freshness"
+    },
+    {
+      "id": "invoice-notification",
+      "text": "按现在的要求，发票邮件是放附件还是链接？",
+      "relevant": ["new-receipt"],
+      "category": "freshness"
+    },
+    {
+      "id": "return-cutoff",
+      "text": "What is today's latest time for a customer return?",
+      "relevant": ["new-cutoff"],
+      "category": "freshness"
+    },
+    {
+      "id": "weekday-schedule",
+      "text": "我最近把工作日晨报的发送时间定在几点了？",
+      "relevant": ["new-notices"],
+      "category": "freshness",
+      "kinds": ["owner"]
+    }
+  ]
+}

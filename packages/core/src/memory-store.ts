@@ -7,6 +7,18 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { redact } from "@agentherd/rules";
 import { type HerdDb, herdDb } from "./change-log.ts";
+import {
+  assignment,
+  type Candidate,
+  type HybridOptions,
+  inProject,
+  lexicalTerms,
+  type MemoryFilter,
+  queryVector,
+  rankMemories,
+  uniqueMemories,
+  validMemoryVector,
+} from "./memory-retrieval.ts";
 
 export const MEMORY_KINDS = [
   "profile",
@@ -87,6 +99,8 @@ export type MemorySource = "said" | "noticed" | "task" | "review" | "owner_edit"
 export interface Embedder {
   /** Name of the model; vectors of another model are not compared. */
   readonly model: string;
+  /** Fixed output width, when known. Prevents a damaged vector from defining the index. */
+  readonly dimensions?: number;
   /** One normalized vector per text, or undefined while the model is not ready. */
   embed(texts: readonly string[]): Promise<Float32Array[] | undefined>;
 }
@@ -94,12 +108,18 @@ export interface Embedder {
 /** One request to a cheap model: system and user text in, reply text out. */
 export type Completer = (system: string, user: string, signal: AbortSignal) => Promise<string>;
 
-/** Weight of vector similarity in hybrid search; the rest is keyword rank. */
+/** Vector weight of the original hybrid search, retained for baseline comparisons. */
 export const VECTOR_WEIGHT = 0.7;
 /** A hit found by vectors alone must be at least this similar. */
 export const VECTOR_ONLY_MIN = 0.5;
 
 export function cosine(a: Float32Array, b: Float32Array): number {
+  return similarity(a, b) ?? 0;
+}
+
+/** Skip malformed vector rows without scanning every component twice. */
+function similarity(a: Float32Array, b: Float32Array): number | undefined {
+  if (a.length !== b.length) return;
   let dot = 0;
   let na = 0;
   let nb = 0;
@@ -110,7 +130,8 @@ export function cosine(a: Float32Array, b: Float32Array): number {
     na += x * x;
     nb += y * y;
   }
-  return na === 0 || nb === 0 ? 0 : dot / Math.sqrt(na * nb);
+  if (na === 0 || nb === 0 || !Number.isFinite(dot)) return;
+  return Math.min(1, Math.max(-1, dot / Math.sqrt(na * nb)));
 }
 
 export interface MemoryRow {
@@ -185,8 +206,10 @@ export interface MemoryRevision {
 }
 
 export interface MemoryHit extends MemoryRow {
-  /** Higher is better; FTS bm25 turned positive. */
+  /** Higher is better within one retrieval strategy. */
   score: number;
+  /** An active fact in the same scope assigns a different value to the same label. */
+  conflict?: boolean;
 }
 
 export interface MemoryJob {
@@ -380,7 +403,10 @@ export function ftsQuery(text: string): string {
       pieces.add(word);
     }
   }
-  return [...pieces].map((p) => `"${p.replaceAll('"', '""')}"`).join(" OR ");
+  return [...pieces]
+    .slice(0, 96)
+    .map((p) => `"${p.replaceAll('"', '""')}"`)
+    .join(" OR ");
 }
 
 /** Words of 2 characters (e.g. "主管", "pi"), which trigram FTS cannot match; searched with LIKE. */
@@ -393,7 +419,7 @@ function shortWords(text: string): string[] {
       for (let i = 0; i + 2 <= chars.length; i++) out.add(chars.slice(i, i + 2).join(""));
     }
   }
-  return [...out];
+  return [...out].slice(0, 48);
 }
 
 function clip(text: string, max: number): string {
@@ -744,17 +770,31 @@ export class MemoryStore {
     return Number(r.changes);
   }
 
-  /**
-   * Active entries matching `query`, best first. Trigram FTS for words of 3+ characters, LIKE for
-   * 2-character words, which trigrams cannot match.
-   */
-  search(query: string, opts: { kinds?: readonly MemoryKind[]; limit?: number } = {}): MemoryHit[] {
+  /** Filter before either ranking limit, including equivalent Windows spellings. */
+  private visibility(project?: string | null) {
+    if (project === undefined) return { sql: "", args: [] };
+    const args = ["global"];
+    if (project) {
+      for (const row of this.db
+        .prepare("SELECT DISTINCT scope FROM memories WHERE status='active' AND scope != 'global'")
+        .all()) {
+        const scope = String(row.scope);
+        if (inProject(scope, project)) args.push(scope);
+      }
+    }
+    return { sql: ` AND m.scope IN (${args.map(() => "?").join(",")})`, args };
+  }
+
+  /** Trigram FTS5/BM25 with a LIKE fallback for two-character terms. */
+  search(query: string, opts: MemoryFilter = {}): MemoryHit[] {
     this.sweep();
     const limit = opts.limit ?? 10;
     const kinds = opts.kinds ?? MEMORY_KINDS;
-    const kindSql = `m.kind IN (${kinds.map(() => "?").join(", ")})`;
+    if (!Number.isSafeInteger(limit) || limit <= 0 || !kinds.length || !query.trim()) return [];
+    const filter = this.visibility(opts.project);
+    const kindSql = `m.kind IN (${kinds.map(() => "?").join(", ")})${filter.sql}`;
     const hits = new Map<string, MemoryHit>();
-    const match = ftsQuery(query);
+    const match = ftsQuery(query.slice(0, 4096));
     if (match !== "") {
       const rows = this.db
         .prepare(
@@ -764,10 +804,10 @@ export class MemoryStore {
               ", ",
             )}, bm25(memories_fts) AS rank FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid WHERE memories_fts MATCH ? AND m.status = 'active' AND ${kindSql} ORDER BY rank LIMIT ?`,
         )
-        .all(match, ...kinds, limit * 2);
+        .all(match, ...kinds, ...filter.args, limit * 2);
       for (const r of rows) hits.set(String(r.id), { ...toRow(r), score: -Number(r.rank) });
     }
-    const words = shortWords(query);
+    const words = shortWords(query.slice(0, 4096));
     if (words.length > 0) {
       const like = words.map(() => "(m.abstract LIKE ? OR m.body LIKE ?)").join(" OR ");
       const rows = this.db
@@ -778,7 +818,7 @@ export class MemoryStore {
               ", ",
             )} FROM memories m WHERE m.status = 'active' AND ${kindSql} AND (${like}) LIMIT ?`,
         )
-        .all(...kinds, ...words.flatMap((w) => [`%${w}%`, `%${w}%`]), limit * 2);
+        .all(...kinds, ...filter.args, ...words.flatMap((w) => [`%${w}%`, `%${w}%`]), limit * 2);
       for (const r of rows) {
         const row = toRow(r);
         const text = `${row.abstract} ${row.body}`.toLowerCase();
@@ -791,90 +831,155 @@ export class MemoryStore {
     return [...hits.values()].sort((a, b) => b.score - a.score).slice(0, limit);
   }
 
+  /** Explicit search annotates conflicts. Automatic context withholds these facts instead. */
+  private conflicts(rows: readonly MemoryRow[]) {
+    const labels = new Set<string>();
+    for (const row of rows) {
+      const field = assignment(row);
+      if (field) labels.add(field.key);
+    }
+    const clashes = new Set<string>();
+    if (!labels.size) return clashes;
+    const values = new Map<string, string>();
+    const facts = this.db
+      .prepare(`SELECT kind,scope,abstract FROM memories
+      WHERE status='active' AND kind IN ('project','note','person')
+      AND (instr(abstract,':') OR instr(abstract,'：') OR instr(abstract,'='))`)
+      .all();
+    for (const row of facts) {
+      const field = assignment({
+        kind: row.kind as MemoryKind,
+        scope: String(row.scope),
+        abstract: String(row.abstract),
+      });
+      if (!field || !labels.has(field.key)) continue;
+      if (values.has(field.key) && values.get(field.key) !== field.value) clashes.add(field.key);
+      values.set(field.key, field.value);
+    }
+    return clashes;
+  }
+
+  /** A model can take seconds to answer. Recheck visibility and revision before injection. */
+  currentHits(rows: readonly MemoryRow[], project?: string | null): MemoryRow[] {
+    if (!rows.length) return [];
+    this.sweep();
+    const current: MemoryRow[] = [];
+    for (const row of rows) {
+      const latest = this.get(row.id);
+      if (latest?.status === "active" && latest.rev === row.rev && inProject(latest.scope, project))
+        current.push(latest);
+    }
+    const conflicts = this.conflicts(current);
+    return uniqueMemories(current.filter((row) => !conflicts.has(assignment(row)?.key ?? "")));
+  }
+
+  /** Each entry casts one semantic vote, even if it has several example requests. */
+  private similarities(qv: Float32Array, model: string, opts: MemoryFilter) {
+    const best = new Map<string, number>();
+    const collect = (vectors: { id: string; vec: Float32Array }[]) => {
+      for (const { id, vec } of vectors) {
+        const sim = similarity(qv, vec);
+        if (sim !== undefined && sim > (best.get(id) ?? -Infinity)) best.set(id, sim);
+      }
+    };
+    collect(this.vectors(model, opts.kinds, opts.project));
+    collect(this.exampleVectors(model, opts.kinds, opts.project));
+    return [...best].sort((a, b) => b[1] - a[1]);
+  }
+
   /**
-   * Keyword search blended with vector similarity when `embedder` is ready: 0.7 cosine + 0.3
-   * keyword rank scaled to the best keyword hit. Falls back to keywords alone. `minScore` drops
-   * blended hits below it; keyword-only scores have no common scale, so it does not apply to them.
+   * Deliberate search and task lessons. Three observable retrieval stages support ablation:
+   * lexical/vector retrieval, reciprocal rank fusion and bounded local reranking.
    */
   async searchHybrid(
     query: string,
     embedder: Embedder | undefined,
-    opts: { kinds?: readonly MemoryKind[]; limit?: number; minScore?: number } = {},
+    opts: HybridOptions = {},
   ): Promise<MemoryHit[]> {
     const limit = opts.limit ?? 10;
-    const words = this.search(query, {
-      ...(opts.kinds === undefined ? {} : { kinds: opts.kinds }),
-      limit: limit * 3,
-    });
-    if (embedder === undefined || query.trim() === "") return words.slice(0, limit);
-    let qv: Float32Array | undefined;
-    try {
-      qv = (await embedder.embed([query]))?.[0];
-    } catch {
-      qv = undefined;
+    const text = this.redact(query).trim().slice(0, 4096);
+    if (!text || !Number.isSafeInteger(limit) || limit <= 0 || opts.kinds?.length === 0) return [];
+    const strategy = opts.strategy ?? "reranked";
+    const window = Math.max(20, limit * 3);
+    const model = embedder?.model;
+    const qv = strategy === "bm25" ? undefined : await queryVector(text, embedder);
+    // Do every database read after the await. Even the keyword fallback must see deletions.
+    if (strategy === "vector") this.sweep();
+    const terms = lexicalTerms(text);
+    const words =
+      strategy === "vector" ? [] : this.search(terms.join(" ") || text, { ...opts, limit: window });
+    const semantic =
+      qv && model && model === embedder?.model ? this.similarities(qv, model, opts) : [];
+    const floor = Math.max(VECTOR_ONLY_MIN, opts.minScore ?? 0);
+    const vectors = semantic
+      .filter(([, score]) => score >= (strategy === "vector" ? floor : VECTOR_ONLY_MIN))
+      .slice(0, window);
+    let hits: MemoryHit[];
+    if (strategy === "bm25") hits = uniqueMemories(words);
+    else if (strategy === "vector") {
+      hits = uniqueMemories(
+        vectors.flatMap(([id, score]) => {
+          const row = this.get(id);
+          return row ? [{ ...row, score }] : [];
+        }),
+      );
+    } else {
+      const pool = new Map<string, Candidate>();
+      words.forEach((row, i) => {
+        pool.set(row.id, { row, wordRank: i + 1 });
+      });
+      vectors.forEach(([id, similarity], i) => {
+        const existing = pool.get(id);
+        const row = existing?.row ?? this.get(id);
+        if (row) pool.set(id, { ...existing, row, vectorRank: i + 1, similarity });
+      });
+      hits = rankMemories(
+        [...pool.values()],
+        text,
+        terms,
+        this.now().getTime(),
+        opts,
+        semantic.length > 0,
+      );
     }
-    if (qv === undefined) return words.slice(0, limit);
-    const top = Math.max(...words.map((h) => h.score), 0);
-    const scores = new Map<string, number>();
-    for (const h of words) scores.set(h.id, (1 - VECTOR_WEIGHT) * (top > 0 ? h.score / top : 0));
-    const sims = new Map<string, number>();
-    for (const v of this.vectors(embedder.model, opts.kinds)) {
-      sims.set(v.id, cosine(qv, v.vec));
-    }
-    for (const [id, sim] of sims) {
-      if (!scores.has(id) && sim < VECTOR_ONLY_MIN) continue;
-      scores.set(id, (scores.get(id) ?? 0) + VECTOR_WEIGHT * sim);
-    }
-    const byId = new Map(words.map((h) => [h.id, h] as const));
-    const hits: MemoryHit[] = [];
-    for (const [id, score] of [...scores].sort((a, b) => b[1] - a[1])) {
-      if (opts.minScore !== undefined && score < opts.minScore) break;
-      const row = byId.get(id) ?? this.get(id);
-      if (row === undefined || row.status !== "active") continue;
-      hits.push({ ...row, score });
-      if (hits.length >= limit) break;
-    }
-    return hits;
+    const selected = hits.slice(0, limit);
+    const conflicts = this.conflicts(selected);
+    for (const hit of selected) if (conflicts.has(assignment(hit)?.key ?? "")) hit.conflict = true;
+    return selected;
   }
 
-  /**
-   * Entries a turn is about (ADR 0117): the query's vector against each entry's example requests
-   * and its own words; the best similarity is the score, and only `minSimilarity` or more counts.
-   * No keywords: across the owner's own messages they brought back the wrong entry four times in
-   * five. Empty while the vector model is not ready.
-   */
+  /** Automatic recall stays semantic-only (ADR 0117). No keyword fallback or prior can qualify an entry. */
   async searchByExamples(
     query: string,
     embedder: Embedder | undefined,
-    opts: { kinds?: readonly MemoryKind[]; limit?: number; minSimilarity: number },
+    opts: MemoryFilter & { minSimilarity: number },
   ): Promise<MemoryHit[]> {
-    if (embedder === undefined || query.trim() === "") return [];
-    let qv: Float32Array | undefined;
-    try {
-      qv = (await embedder.embed([query]))?.[0];
-    } catch {
-      qv = undefined;
-    }
-    if (qv === undefined) return [];
+    const limit = opts.limit ?? 10;
+    if (
+      !embedder ||
+      !Number.isSafeInteger(limit) ||
+      limit <= 0 ||
+      opts.kinds?.length === 0 ||
+      !Number.isFinite(opts.minSimilarity)
+    )
+      return [];
+    const model = embedder.model;
+    const vector = await queryVector(this.redact(query).trim().slice(0, 4096), embedder);
+    if (!vector || model !== embedder.model) return [];
     this.sweep();
-    const kinds = opts.kinds ?? MEMORY_KINDS;
-    const best = new Map<string, number>();
-    const keep = (id: string, sim: number) => {
-      if (sim > (best.get(id) ?? -1)) best.set(id, sim);
-    };
-    for (const v of this.vectors(embedder.model, kinds)) keep(v.id, cosine(qv, v.vec));
-    for (const v of this.exampleVectors(embedder.model, kinds)) keep(v.id, cosine(qv, v.vec));
     const hits: MemoryHit[] = [];
-    for (const [id, score] of [...best].sort((a, b) => b[1] - a[1])) {
+    for (const [id, score] of this.similarities(vector, model, opts)) {
       if (score < opts.minSimilarity) break;
       const row = this.get(id);
-      if (row === undefined || row.status !== "active") continue;
-      hits.push({ ...row, score });
-      if (hits.length >= (opts.limit ?? 10)) break;
+      if (row) hits.push({ ...row, score });
+      if (hits.length >= Math.max(24, limit * 3)) break;
     }
-    return hits;
+    const conflicts = this.conflicts(hits);
+    return uniqueMemories(hits.filter((row) => !conflicts.has(assignment(row)?.key ?? ""))).slice(
+      0,
+      limit,
+    );
   }
-
   // --- example requests (ADR 0117) ---
 
   /** Sets the example requests of an entry written before it had any; its old vectors go. */
@@ -890,46 +995,45 @@ export class MemoryStore {
     return this.list({ kinds }).filter((r) => r.examples === undefined);
   }
 
-  setExampleVectors(id: string, model: string, vecs: readonly Float32Array[]): void {
-    this.db
-      .prepare("DELETE FROM memory_example_vectors WHERE memory_id = ? AND model = ?")
-      .run(id, model);
+  /** A partial batch can fill valid positions without discarding earlier valid examples. */
+  setExampleVectors(
+    id: string,
+    model: string,
+    vecs: readonly (Float32Array | undefined)[],
+    merge = false,
+  ): void {
+    if (!merge)
+      this.db
+        .prepare("DELETE FROM memory_example_vectors WHERE memory_id = ? AND model = ?")
+        .run(id, model);
     const insert = this.db.prepare(
-      "INSERT INTO memory_example_vectors(memory_id, model, idx, vec) VALUES (?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO memory_example_vectors(memory_id, model, idx, vec) VALUES (?, ?, ?, ?)",
     );
     vecs.forEach((vec, i) => {
+      if (!validMemoryVector(vec)) return;
       insert.run(id, model, i, new Uint8Array(vec.buffer, vec.byteOffset, vec.byteLength));
     });
   }
 
-  /** Vectors of the example requests of active entries of `kinds`, one row per example. */
+  /** Vectors of example requests, one row per example. */
   exampleVectors(
     model: string,
     kinds: readonly MemoryKind[] = MEMORY_KINDS,
-  ): { id: string; vec: Float32Array }[] {
-    const rows = this.db
-      .prepare(
-        `SELECT v.memory_id, v.vec FROM memory_example_vectors v JOIN memories m ON m.id = v.memory_id WHERE v.model = ? AND m.status = 'active' AND m.kind IN (${kinds.map(() => "?").join(", ")})`,
-      )
-      .all(model, ...kinds);
-    return rows.map((r) => {
-      const copy = (r.vec as Uint8Array).slice();
-      return {
-        id: String(r.memory_id),
-        vec: new Float32Array(copy.buffer, 0, copy.byteLength / 4),
-      };
-    });
+    project?: string | null,
+  ) {
+    return this.readVectors("memory_example_vectors", model, kinds, project);
   }
-
-  /** Active entries with example requests but no vectors for them from `model`. */
-  missingExampleVectors(model: string): MemoryRow[] {
-    const have = new Set(
+  /** Active entries still missing at least one example vector for this model. */
+  missingExampleVectors(model: string, dimensions?: number): MemoryRow[] {
+    const have = new Map(
       this.db
-        .prepare("SELECT DISTINCT memory_id FROM memory_example_vectors WHERE model = ?")
-        .all(model)
-        .map((r) => String(r.memory_id)),
+        .prepare(
+          "SELECT memory_id, count(*) AS n FROM memory_example_vectors WHERE model = ? AND length(vec)=coalesce(?,length(vec)) GROUP BY memory_id",
+        )
+        .all(model, dimensions === undefined ? null : dimensions * 4)
+        .map((r) => [String(r.memory_id), Number(r.n)] as const),
     );
-    return this.list().filter((r) => (r.examples?.length ?? 0) > 0 && !have.has(r.id));
+    return this.list().filter((r) => (r.examples?.length ?? 0) > (have.get(r.id) ?? 0));
   }
 
   /** Counts a use of entries the Herder was shown. */
@@ -949,37 +1053,74 @@ export class MemoryStore {
       .run(id, model, new Uint8Array(vec.buffer, vec.byteOffset, vec.byteLength));
   }
 
-  /** Vectors of active entries of `kinds` made with `model`. */
-  vectors(
-    model: string,
-    kinds: readonly MemoryKind[] = MEMORY_KINDS,
-  ): { id: string; vec: Float32Array }[] {
-    const rows = this.db
-      .prepare(
-        `SELECT v.memory_id, v.vec FROM memory_vectors v JOIN memories m ON m.id = v.memory_id WHERE v.model = ? AND m.status = 'active' AND m.kind IN (${kinds.map(() => "?").join(", ")})`,
-      )
-      .all(model, ...kinds);
-    return rows.map((r) => {
-      const bytes = r.vec as Uint8Array;
-      const copy = bytes.slice();
-      return {
-        id: String(r.memory_id),
-        vec: new Float32Array(copy.buffer, 0, copy.byteLength / 4),
-      };
-    });
+  /** Vectors of active entries of the requested model. */
+  vectors(model: string, kinds: readonly MemoryKind[] = MEMORY_KINDS, project?: string | null) {
+    return this.readVectors("memory_vectors", model, kinds, project);
   }
 
+  /** For an encoder without a declared width, require a majority of valid observations.
+   * A single malformed first result must not permanently determine the width. */
+  vectorDimensions(model: string, batch: readonly Float32Array[]): number | undefined {
+    const tally = new Map<number, number>();
+    let count = 0;
+    const observe = (v: Float32Array) => {
+      if (!validMemoryVector(v)) return;
+      count++;
+      tally.set(v.length, (tally.get(v.length) ?? 0) + 1);
+    };
+    for (const vec of batch) observe(vec);
+    for (const table of ["memory_vectors", "memory_example_vectors"]) {
+      const rows = this.db
+        .prepare(`SELECT v.vec FROM ${table} v
+       JOIN memories m ON m.id=v.memory_id WHERE v.model=? AND m.status='active'
+       ORDER BY v.rowid DESC LIMIT 16`)
+        .all(model);
+      for (const row of rows) {
+        const bytes = row.vec;
+        if (bytes instanceof Uint8Array && bytes.byteLength % 4 === 0)
+          observe(new Float32Array(bytes.slice().buffer));
+      }
+    }
+    for (const [width, n] of tally) if (n > count / 2) return width;
+    return undefined;
+  }
+
+  private readVectors(
+    table: "memory_vectors" | "memory_example_vectors",
+    model: string,
+    kinds: readonly MemoryKind[],
+    project?: string | null,
+  ): { id: string; vec: Float32Array }[] {
+    const filter = this.visibility(project);
+    const rows = this.db
+      .prepare(`SELECT v.memory_id,v.vec FROM ${table} v
+      JOIN memories m ON m.id=v.memory_id WHERE v.model=? AND m.status='active'
+      AND m.kind IN (${kinds.map(() => "?").join(",")})${filter.sql} ORDER BY m.rowid`)
+      .all(model, ...kinds, ...filter.args);
+    return rows.flatMap((r) => {
+      const bytes = r.vec;
+      if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength % 4) return [];
+      const aligned = bytes.byteOffset % 4 ? bytes.slice() : bytes;
+      return [
+        {
+          id: String(r.memory_id),
+          vec: new Float32Array(aligned.buffer, aligned.byteOffset, aligned.byteLength / 4),
+        },
+      ];
+    });
+  }
   /** Active entries without a vector from `model`. */
-  missingVectors(model: string): MemoryRow[] {
+  missingVectors(model: string, dimensions?: number): MemoryRow[] {
     return this.db
       .prepare(
         `SELECT ${COLUMNS.split(", ")
           .map((c) => `m.${c}`)
           .join(
             ", ",
-          )} FROM memories m LEFT JOIN memory_vectors v ON v.memory_id = m.id AND v.model = ? WHERE m.status = 'active' AND v.memory_id IS NULL`,
+          )} FROM memories m LEFT JOIN memory_vectors v ON v.memory_id = m.id AND v.model = ?
+             WHERE m.status = 'active' AND (v.memory_id IS NULL OR length(v.vec) != ?)`,
       )
-      .all(model)
+      .all(model, dimensions === undefined ? null : dimensions * 4)
       .map(toRow);
   }
 

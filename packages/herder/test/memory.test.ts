@@ -194,6 +194,23 @@ describe("memory checks", () => {
 });
 
 describe("memory tools", () => {
+  it("never resolves a blank id to the only active memory", async () => {
+    const { store, call } = setupTools("Check a saved note");
+    store.memory.write([{ op: "add", kind: "note", abstract: "Keep this note" }], {
+      actor: "herder",
+      source: "noticed",
+    });
+    for (const operation of [
+      { action: "remove", id: "   " },
+      { action: "replace", id: "", content: "Unexpected change" },
+    ]) {
+      await expect(call("memory", { operations: [operation] })).rejects.toThrow(
+        "non-empty memory id",
+      );
+    }
+    expect(store.memory.list().map((row) => row.abstract)).toEqual(["Keep this note"]);
+    store.close();
+  });
   it("saves, replaces and removes; a failed check saves nothing", async () => {
     const { store, ctx, call } = setupTools("以后报告都用中文");
     await call("memory", {
@@ -266,6 +283,28 @@ describe("memory tools", () => {
     );
     expect(await call("memory_search", { query: "完全无关的东西" })).toBe("(nothing found)");
   });
+
+  it("labels competing project facts on request and excludes them from automatic follow-ups", async () => {
+    const { store, call } = setupTools("");
+    const { memory } = store;
+    const [id] = memory.write(
+      [{ op: "add", kind: "project", abstract: "Orchid runtime: Node 22" }],
+      { actor: "herder", source: "noticed" },
+    ).ids;
+    if (!id) throw new Error("Missing project fact");
+    const carry = new RecallCarry();
+    carry.hit([id], 1000);
+    memory.write([{ op: "add", kind: "project", abstract: "Orchid runtime: Node 24" }], {
+      actor: "herder",
+      source: "noticed",
+    });
+    const explicit = await call("memory_search", { query: "Orchid runtime" });
+    expect(explicit).toContain("Node 22");
+    expect(explicit).toContain("Node 24");
+    expect(explicit).toContain("同一事项有不同记录，请先核实");
+    expect(await turnMemory(memory, "", undefined, { carry, now: new Date(2000) })).toBe("");
+    store.close();
+  });
 });
 
 describe("dates (ADR 0038)", () => {
@@ -300,6 +339,64 @@ describe("dates (ADR 0038)", () => {
 });
 
 describe("memory for one turn (ADR 0101)", () => {
+  it("reads profile and pinned rules after the asynchronous lookup", async () => {
+    const store = Store.open(":memory:");
+    const { memory } = store;
+    const meta = { actor: "herder", source: "said" } as const;
+    const ids = memory.write(
+      [
+        { op: "add", kind: "profile", abstract: "称呼：小陈" },
+        { op: "add", kind: "decision", abstract: "默认使用旧版本" },
+      ],
+      meta,
+    ).ids;
+    const embedder: Embedder = {
+      model: "pending",
+      async embed() {
+        for (const id of ids) memory.setStatus(id, "deleted");
+        memory.write(
+          [
+            { op: "add", kind: "profile", abstract: "称呼：小林" },
+            { op: "add", kind: "owner", abstract: "默认使用新版本" },
+          ],
+          meta,
+        );
+        return undefined;
+      },
+    };
+    const block = await turnMemory(memory, "版本", embedder);
+    expect(block).toContain("小林");
+    expect(block).toContain("默认使用新版本");
+    expect(block).not.toContain("小陈");
+    expect(block).not.toContain("旧版本");
+    store.close();
+  });
+
+  it("carries only direct matches that actually fit the turn", async () => {
+    const store = Store.open(":memory:");
+    const { memory } = store;
+    const [id] = memory.write(
+      [
+        {
+          op: "add",
+          kind: "decision",
+          abstract: "部署前核实",
+          evidence: "部署".repeat(2100),
+        },
+      ],
+      { actor: "herder", source: "said" },
+    ).ids;
+    if (!id) throw new Error("Missing decision");
+    const embedder = topicEmbedder(["部署"]);
+    memory.setVector(id, embedder.model, new Float32Array([1]));
+    const carry = new RecallCarry();
+    const result = await turnMemory(memory, "部署", embedder, { carry, now: new Date(1000) });
+    expect(result).toBe("");
+    expect(carry.ids(1001)).toEqual([]);
+    expect(memory.get(id)?.accessCount).toBe(0);
+    store.close();
+  });
+
   it("pins the profile and top rules, but counts only distinct search hits", async () => {
     const store = Store.open(":memory:");
     const embedder = topicEmbedder(["小王", "pi-desktop", "issue", "Windows", "报告"]);

@@ -20,8 +20,11 @@ import {
   type MemoryOp,
   type MemoryRow,
   type MemoryStore,
+  profileField,
   REVIEW_JOB,
+  sameMemoryScope as sameScope,
   type TranscriptEntry,
+  validMemoryVector,
 } from "@agentherd/core";
 import {
   contentProblem,
@@ -201,6 +204,34 @@ or {"operations": [
 function sameWords(a: string, b: string): boolean {
   const norm = (s: string) => s.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
   return norm(a) === norm(b);
+}
+
+/** The model sees eight-character ids. A guess or a collision cannot select an entry. */
+function candidate(rows: readonly MemoryRow[], id: unknown): MemoryRow | undefined {
+  const key = str(id);
+  if (!key) return;
+  const matches = rows.filter((r) => r.id === key || (key.length === 8 && r.id.startsWith(key)));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** A read can increase access counts without invalidating the contents sent to the model. */
+function unchanged(before: MemoryRow, now?: MemoryRow): boolean {
+  return (
+    now?.status === "active" &&
+    now.id === before.id &&
+    now.rev === before.rev &&
+    now.updatedAt === before.updatedAt &&
+    now.scope === before.scope &&
+    now.kind === before.kind &&
+    JSON.stringify(now.examples) === JSON.stringify(before.examples)
+  );
+}
+
+function currentTarget(memory: MemoryStore, shown: readonly MemoryRow[], id: unknown) {
+  const old = candidate(shown, id);
+  if (!old) return;
+  const current = candidate(memory.list({ kinds: [old.kind] }), id);
+  return unchanged(old, current) ? current : undefined;
 }
 
 /** One line per related entry, for the review. */
@@ -550,11 +581,13 @@ export class MemoryWorker {
       for (const e of Array.isArray(reply.entries) ? reply.entries : []) {
         if (typeof e !== "object" || e === null) continue;
         const { id, examples } = e as Record<string, unknown>;
-        if (typeof id === "string" && id.length >= 8 && Array.isArray(examples)) {
-          given.set(id.slice(0, 8), examples);
-        }
+        const row = candidate(rows, id);
+        if (row && Array.isArray(examples)) given.set(row.id, examples);
       }
-      for (const r of rows) memory.setExamples(r.id, given.get(r.id.slice(0, 8)) ?? []);
+      memory.sweep();
+      for (const r of rows) {
+        if (unchanged(r, memory.get(r.id))) memory.setExamples(r.id, given.get(r.id) ?? []);
+      }
     }
   }
 
@@ -565,41 +598,54 @@ export class MemoryWorker {
   async fillVectors(): Promise<void> {
     const { embedder, memory } = this.deps;
     if (embedder === undefined) return;
-    for (;;) {
-      if (this.stopped) return;
-      const rows = memory.missingVectors(embedder.model).slice(0, VECTOR_BATCH);
-      if (rows.length === 0) break;
-      let vecs: Float32Array[] | undefined;
-      try {
-        vecs = await embedder.embed(rows.map((r) => `${r.abstract}\n${r.body.slice(0, 500)}`));
-      } catch (error) {
-        this.deps.log?.(`[memory] vectors failed: ${(error as Error).message}`);
-        return;
-      }
-      if (vecs === undefined) return;
-      rows.forEach((r, i) => {
-        const v = vecs?.[i];
-        if (v !== undefined) memory.setVector(r.id, embedder.model, v);
-      });
-    }
-    for (;;) {
-      if (this.stopped) return;
-      const rows = memory.missingExampleVectors(embedder.model).slice(0, VECTOR_BATCH);
-      if (rows.length === 0) return;
-      const texts = rows.flatMap((r) => r.examples ?? []);
-      let vecs: Float32Array[] | undefined;
-      try {
-        vecs = await embedder.embed(texts);
-      } catch (error) {
-        this.deps.log?.(`[memory] example vectors failed: ${(error as Error).message}`);
-        return;
-      }
-      if (vecs === undefined || vecs.length !== texts.length) return;
-      let at = 0;
-      for (const r of rows) {
-        const n = r.examples?.length ?? 0;
-        memory.setExampleVectors(r.id, embedder.model, vecs.slice(at, at + n));
-        at += n;
+    const model = embedder.model;
+    for (const pass of ["entries", "examples"] as const) {
+      while (!this.stopped) {
+        const rows = (
+          pass === "entries"
+            ? memory.missingVectors(model, embedder.dimensions)
+            : memory.missingExampleVectors(model, embedder.dimensions)
+        ).slice(0, VECTOR_BATCH);
+        if (!rows.length) break;
+        const texts =
+          pass === "entries"
+            ? rows.map((r) => `${r.abstract}\n${r.body.slice(0, 500)}`)
+            : rows.flatMap((r) => r.examples ?? []);
+        let vecs: Float32Array[] | undefined;
+        try {
+          vecs = await embedder.embed(texts);
+        } catch {
+          this.deps.log?.("[memory] vectors failed");
+          return;
+        }
+        // A short response gives no evidence of which input was skipped. For a complete
+        // response keep good siblings and defer any missing work to the next drain.
+        if (
+          this.stopped ||
+          embedder.model !== model ||
+          !Array.isArray(vecs) ||
+          vecs.length !== texts.length
+        )
+          return;
+        const dimensions = embedder.dimensions ?? memory.vectorDimensions(model, vecs);
+        if (!dimensions) break;
+        const valid = Array.from(vecs, (v) => (validMemoryVector(v, dimensions) ? v : undefined));
+        let retry = valid.includes(undefined);
+        memory.sweep();
+        let at = 0;
+        for (const row of rows) {
+          const n = pass === "entries" ? 1 : (row.examples?.length ?? 0);
+          const part = valid.slice(at, at + n);
+          at += n;
+          if (!unchanged(row, memory.get(row.id))) {
+            retry = true;
+            continue;
+          }
+          if (pass === "entries") {
+            if (part[0]) memory.setVector(row.id, model, part[0]);
+          } else if (part.some(Boolean)) memory.setExampleVectors(row.id, model, part, true);
+        }
+        if (retry) break;
       }
     }
   }
@@ -676,16 +722,10 @@ export class MemoryWorker {
     );
     const reply = parseDreamReply(text);
     const active = memory.list();
-    const shown = new Map(entries.map((row) => [row.id, row]));
     const target = (id: unknown): MemoryRow | undefined => {
-      const prefix = str(id);
-      const matches = active.filter(
-        (row) => row.id === prefix || (prefix.length === 8 && row.id.startsWith(prefix)),
-      );
-      const row = matches[0];
-      if (matches.length !== 1 || !row || shown.get(row.id)?.updatedAt !== row.updatedAt)
-        return undefined;
-      return row;
+      const shown = candidate(entries, id);
+      const current = candidate(active, id);
+      return shown && unchanged(shown, current) ? current : undefined;
     };
     const ops: DreamOp[] = [];
     const used = new Set<string>();
@@ -753,7 +793,7 @@ export class MemoryWorker {
 
   private async experience(taskId: string, lessonText: string, signature: string, scope: string) {
     const { memory } = this.deps;
-    const query = `${signature} ${lessonText.slice(0, 300)}`;
+    const query = memory.redact(`${signature} ${lessonText.slice(0, 300)}`);
     const opts = { kinds: ["experience"], limit: 5 } as const;
     let near: MemoryRow[];
     try {
@@ -767,7 +807,7 @@ export class MemoryWorker {
     const reply = parseJson(
       await this.ask(
         EXPERIENCE_SYSTEM,
-        `New lesson:\n${lessonText}\n\nClosest lessons:\n${known.length === 0 ? "(none)" : known.join("\n")}`,
+        `New lesson:\n${memory.redact(lessonText)}\n\nClosest lessons:\n${known.length === 0 ? "(none)" : known.join("\n")}`,
       ),
     );
     const action = str(reply.action);
@@ -784,14 +824,27 @@ export class MemoryWorker {
       return;
     }
     if (action === "update" && abstract !== "") {
-      const old = near.find((r) => r.id.startsWith(str(reply.id)));
+      const old = currentTarget(memory, near, reply.id);
       if (old === undefined) return;
-      memory.write([{ op: "replace", id: old.id, abstract, body: details, ...ex }], meta);
-      // A lesson seen in two projects holds everywhere.
-      if (!sameScope(old.scope, scope) && old.scope !== "global") {
-        const latest = memory.list({ kinds: ["experience"] }).find((r) => r.abstract === abstract);
-        if (latest !== undefined) memory.setScope(latest.id, "global");
-      }
+      // Scope belongs to the replacement and its revision, even when abstracts collide.
+      const promote =
+        old.scope.startsWith("project:") &&
+        old.scope !== "project:" &&
+        scope !== "project:" &&
+        !sameScope(old.scope, scope);
+      memory.write(
+        [
+          {
+            op: "replace",
+            id: old.id,
+            abstract,
+            body: details,
+            ...(promote ? { scope: "global" } : {}),
+            ...ex,
+          },
+        ],
+        meta,
+      );
     }
   }
 
@@ -834,12 +887,13 @@ export class MemoryWorker {
     const typed = owner.map((t) => t.text).join("\n");
     const written: string[] = [];
     for (const op of proposed.slice(0, REVIEW_OPS_MAX)) {
-      const problem = this.reviewProblem(op, typed);
+      const old = op.action === "add" ? undefined : currentTarget(memory, related, op.id);
+      const problem = this.reviewProblem(op, typed, related, old);
       if (problem !== undefined) {
         memory.log("review.dropped", `${op.content ?? op.id ?? ""}: ${problem}`);
         continue;
       }
-      const write = this.reviewOp(op);
+      const write = this.reviewOp(op, old);
       if (write === undefined) continue;
       try {
         // One by one: a full kind must not lose the other changes.
@@ -874,7 +928,12 @@ export class MemoryWorker {
   }
 
   /** Why a review's proposal is not kept, or undefined. */
-  private reviewProblem(op: ToolOp, typed: string): string | undefined {
+  private reviewProblem(
+    op: ToolOp,
+    typed: string,
+    shown: readonly MemoryRow[],
+    old?: MemoryRow,
+  ): string | undefined {
     const { memory } = this.deps;
     const content = str(op.content);
     const evidence = str(op.evidence);
@@ -885,13 +944,23 @@ export class MemoryWorker {
       }
       if (content === "") return "content is empty";
       if (evidence === "") return "no evidence: what in the conversation shows it";
-      const twin = memory.list({ kinds: [kind] }).find((r) => sameWords(r.abstract, content));
+      const active = memory.list({ kinds: [kind] });
+      // Adding a profile field can replace the current value, even without a target id.
+      if (kind === "profile") {
+        const field = profileField(content);
+        const matches = (r: MemoryRow) =>
+          r.kind === "profile" && profileField(r.abstract) === field;
+        const before = shown.find(matches);
+        const current = active.find(matches);
+        if (before ? !unchanged(before, current) : current !== undefined)
+          return "profile field changed during review";
+      }
+      const twin = active.find((r) => sameWords(r.abstract, content));
       if (twin !== undefined) return `already kept as ${twin.id.slice(0, 8)}`;
       return contentProblem(kind, content, `${content}\n${op.details ?? ""}`, typed, op.until);
     }
     if (op.action !== "replace" && op.action !== "remove")
       return "action must be add, replace or remove";
-    const old = this.reviewTarget(op.id);
     if (old === undefined) return `no kept entry ${str(op.id) || "(no id)"}`;
     if (!REVIEW_KINDS.includes(old.kind as (typeof REVIEW_KINDS)[number])) {
       return `${old.kind} entries are changed only by the owner or the Herder`;
@@ -902,15 +971,8 @@ export class MemoryWorker {
     return contentProblem(old.kind, content, `${content}\n${op.details ?? ""}`, typed, op.until);
   }
 
-  private reviewTarget(id: unknown): MemoryRow | undefined {
-    const prefix = str(id);
-    if (prefix === "") return undefined;
-    const hits = this.deps.memory.list().filter((r) => r.id.startsWith(prefix));
-    return hits.length === 1 ? hits[0] : undefined;
-  }
-
   /** The write for a checked proposal. */
-  private reviewOp(op: ToolOp): MemoryOp | undefined {
+  private reviewOp(op: ToolOp, old?: MemoryRow): MemoryOp | undefined {
     const content = str(op.content);
     const evidence = str(op.evidence);
     const examples = opExamples(op);
@@ -925,7 +987,6 @@ export class MemoryWorker {
         ...(op.until === undefined ? {} : { until: op.until }),
       };
     }
-    const old = this.reviewTarget(op.id);
     if (old === undefined) return undefined;
     if (op.action === "remove") return { op: "remove", id: old.id };
     return {
@@ -960,16 +1021,4 @@ function normalizeScopeCwd(cwd: string): string {
 
 function scopeKey(cwd: string): string {
   return `project:${normalizeScopeCwd(cwd)}`;
-}
-
-function isWinScope(scope: string): boolean {
-  return /^project:(?:[A-Za-z]:|\\\\)/.test(scope);
-}
-
-function sameScope(a: string, b: string): boolean {
-  if (a === b) return true;
-  if (isWinScope(a) && isWinScope(b)) {
-    return a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
-  }
-  return false;
 }

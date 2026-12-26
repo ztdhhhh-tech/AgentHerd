@@ -1,6 +1,6 @@
 import { type Embedder, Store } from "@agentherd/core";
-import { describe, expect, it } from "vitest";
-import { lessonsText, ownerPrefsText, pastLessons } from "../src/memory.ts";
+import { describe, expect, it, vi } from "vitest";
+import { lessonsText, ownerPrefsText, pastLessons, RERANK_TIMEOUT_MS } from "../src/memory.ts";
 import { MemoryWorker } from "../src/memory-jobs.ts";
 
 const task = { actor: "task", source: "task" } as const;
@@ -97,6 +97,108 @@ describe("memory vectors", () => {
 });
 
 describe("pastLessons", () => {
+  it("filters the project before ranking, redacts the request and checks again after ranking", async () => {
+    const canary = "private-value-for-redaction";
+    const store = Store.open(":memory:", { secrets: { MEMORY_API_KEY: canary } });
+    const { memory } = store;
+    const [here, elsewhere, common] = memory.write(
+      [
+        { op: "add", kind: "experience", abstract: "build here", scope: "project:/repo/one" },
+        { op: "add", kind: "experience", abstract: "build elsewhere", scope: "project:/repo/two" },
+        { op: "add", kind: "experience", abstract: "build everywhere" },
+      ],
+      task,
+    ).ids;
+    if (!here || !elsewhere || !common) throw new Error("Missing seeded lesson");
+    let offered = "";
+    const picked = await pastLessons(
+      memory,
+      `build ${canary}`,
+      undefined,
+      async (_system, user) => {
+        offered = user;
+        memory.setScope(here, "project:/repo/two");
+        return JSON.stringify({ ids: [here, common] });
+      },
+      "/repo/one",
+    );
+    expect(offered).toContain("build here");
+    expect(offered).toContain("build everywhere");
+    expect(offered).not.toContain("build elsewhere");
+    expect(offered).not.toContain(canary);
+    expect(picked.map((row) => row.id)).toEqual([common]);
+    expect(memory.get(here)?.accessCount).toBe(0);
+    expect(memory.get(elsewhere)?.accessCount).toBe(0);
+    expect(memory.get(common)?.accessCount).toBe(1);
+    expect((await pastLessons(memory, "build")).map((row) => row.id)).toEqual([common]);
+    store.close();
+  });
+
+  it("does not inject a lesson superseded while the ranker is deciding", async () => {
+    const store = seeded();
+    const { memory } = store;
+    const [row] = memory.search("签名");
+    if (!row) throw new Error("Missing seeded lesson");
+    const picked = await pastLessons(memory, "签名", undefined, async () => {
+      memory.write([{ op: "replace", id: row.id, abstract: "新的签名方法" }], task);
+      return JSON.stringify({ ids: [row.id] });
+    });
+    expect(picked).toEqual([]);
+    expect(memory.get(row.id)?.status).toBe("superseded");
+    expect(memory.get(row.id)?.accessCount).toBe(0);
+    store.close();
+  });
+
+  it("rejects malformed selections and duplicate, unknown or abbreviated ids", async () => {
+    const store = Store.open(":memory:");
+    const { memory } = store;
+    const [one, two] = memory.write(
+      [
+        { op: "add", kind: "experience", abstract: "build interface" },
+        { op: "add", kind: "experience", abstract: "build toolchain" },
+      ],
+      task,
+    ).ids;
+    if (!one || !two) throw new Error("Missing seeded lesson");
+    for (const reply of [
+      JSON.stringify({ ids: [one.slice(0, 3)] }),
+      JSON.stringify({ ids: [two, two.slice(0, 8)] }),
+      JSON.stringify({ ids: [two, "unknown"] }),
+      JSON.stringify({ ids: [one, 42] }),
+      JSON.stringify({ ids: [], extra: "not expected" }),
+      'noise {"ids":[]}',
+    ]) {
+      const result = await pastLessons(memory, "build", undefined, async () => reply);
+      expect(result.map((r) => r.id).sort()).toEqual([one, two].sort());
+    }
+    store.close();
+  });
+
+  it("bounds the wait even when the ranker ignores its abort signal", async () => {
+    const store = seeded();
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const result = pastLessons(
+        store.memory,
+        "补测试",
+        undefined,
+        async (_system, _user, abort) => {
+          signal = abort;
+          return new Promise<string>(() => {});
+        },
+      );
+      await vi.advanceTimersByTimeAsync(RERANK_TIMEOUT_MS - 1);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      expect((await result).map((r) => r.abstract)).toEqual(["AgentHerd：补测试"]);
+    } finally {
+      vi.useRealTimers();
+      store.close();
+    }
+  });
+
   it("keeps what the ranking model picks", async () => {
     const store = seeded();
     const embedder = fakeEmbedder();

@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "queries": [
+    {
+      "id": "holdout-composition-focus",
+      "text": "BUG-418 里，选完第一个词后搜索框为什么会丢焦点？",
+      "category": "lexical",
+      "relevant": ["bug-search"]
+    },
+    {
+      "id": "holdout-import-error",
+      "text": "What fixed E_CLOCK_SKEW in the invoice import worker?",
+      "category": "lexical",
+      "relevant": ["clock-skew"]
+    },
+    {
+      "id": "holdout-orientation-tag",
+      "text": "生成手机照片预览时，应该在哪一步处理 EXIF Orientation？",
+      "category": "lexical",
+      "relevant": ["image-rotation"]
+    },
+    {
+      "id": "holdout-dashboard-units",
+      "text": "What exactly do pending_jobs and queue_oldest_seconds measure on the operations board?",
+      "category": "lexical",
+      "relevant": ["queue-depth", "queue-age"]
+    },
+    {
+      "id": "holdout-postage-replay",
+      "text": "The gateway sent us the same confirmation again. How do we avoid printing postage twice?",
+      "category": "semantic",
+      "relevant": ["callback-once"]
+    },
+    {
+      "id": "holdout-stale-portrait",
+      "text": "刚上传了新头像，网址跟之前一样，同事那边还是旧图。上次怎么解决的？",
+      "category": "semantic",
+      "relevant": ["image-cache"]
+    },
+    {
+      "id": "holdout-shared-shoppers",
+      "text": "Our automated shoppers keep changing each other's baskets. How did we keep simultaneous runs apart?",
+      "category": "semantic",
+      "relevant": ["ci-flaky"]
+    },
+    {
+      "id": "holdout-new-listing",
+      "text": "今天刚上架的货，输全名能找到，只打每个字的首字母却不行，要等到什么时候？",
+      "category": "semantic",
+      "relevant": ["search-pinyin"]
+    },
+    {
+      "id": "holdout-resume-voice",
+      "text": "Qwen Code 接着上次的对话时语气变了，发下一条消息前要核对哪个设置？",
+      "category": "mixed",
+      "relevant": ["qwen-model"]
+    },
+    {
+      "id": "holdout-tax-dispute",
+      "text": "Who should I loop in if a customer disputes the tax on an invoice we've already sent?",
+      "category": "mixed",
+      "kinds": ["person"],
+      "relevant": ["receipt-reviewer"]
+    },
+    {
+      "id": "holdout-postal-column",
+      "text": "Excel 里 02108 变成了 2108，导出客户邮编时该怎么设这一列？",
+      "category": "mixed",
+      "relevant": ["csv-leading-zero"]
+    },
+    {
+      "id": "holdout-checkout-date",
+      "text": "A CI checkout assertion on today's date breaks when the store and the runner are a day apart. What should we pin?",
+      "category": "mixed",
+      "relevant": ["ci-clock"]
+    },
+    {
+      "id": "holdout-migration-checklist",
+      "text": "准备迁移数据库，仓库编号要怎么核对？所有项目都要走的演练和确认流程也列一下。",
+      "category": "scope",
+      "project": "/repo/alpha",
+      "relevant": ["alpha-upgrade", "common-upgrade"]
+    },
+    {
+      "id": "holdout-startup-gate",
+      "text": "The readiness probe passes but jobs still can't be routed. Which dependency should we wait for?",
+      "category": "scope",
+      "project": "/repo/beta",
+      "relevant": ["beta-health"]
+    },
+    {
+      "id": "holdout-fast-suite-gap",
+      "text": "Which missing edge case did we put in this repo's smoke suite after it slipped past the quick tests?",
+      "category": "scope",
+      "project": "/repo/alpha",
+      "relevant": ["alpha-quick"]
+    },
+    {
+      "id": "holdout-forecast-budget",
+      "text": "这个项目的预测接口超过多少毫秒算超时？排查时先看哪个服务？",
+      "category": "scope",
+      "project": "/repo/beta",
+      "relevant": ["beta-forecast"]
+    },
+    {
+      "id": "holdout-after-holidays",
+      "text": "The holiday campaign is over. What color should I use for the daily sales chart this month?",
+      "category": "freshness",
+      "relevant": ["new-color"]
+    },
+    {
+      "id": "holdout-weekly-opening",
+      "text": "按最新安排，周报开头先写本周做完的事，还是先说卡在哪里？",
+      "category": "freshness",
+      "relevant": ["new-digest"]
+    },
+    {
+      "id": "holdout-evening-return",
+      "text": "Can the store still take a return at 5 pm local time under the current policy?",
+      "category": "freshness",
+      "relevant": ["new-cutoff"]
+    },
+    {
+      "id": "holdout-oncall-history",
+      "text": "现在值班查两周前的故障，诊断日志还在保留期内吗？",
+      "category": "freshness",
+      "relevant": ["new-retention"]
+    }
+  ]
+}

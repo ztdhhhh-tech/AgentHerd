@@ -119,6 +119,8 @@ Run `pnpm acp:compat` for an offline [ACP compatibility report](docs/acp-compati
 
 Run `pnpm agent:eval` to replay 12 synthetic tasks offline. Open `out/agent-evals/report.html` for the results. The [evaluation guide](docs/agent-evals.md) covers tool checks, prompt comparisons, live models and regression tests.
 
+Run `pnpm memory:eval --holdout` to [compare memory retrieval methods](docs/memory-retrieval.md) on synthetic queries using the cached local vector model. Add `--lexical-only` to run without the model.
+
 ## Contributing
 
 For a new feature (`feat`), open a [Feature Issue](https://github.com/zszz3/AgentHerd/issues/new?template=feature.yml) first. Wait for a maintainer or project collaborator to explicitly approve it in the issue before you start development or open a PR.

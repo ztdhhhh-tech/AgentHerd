@@ -43,7 +43,10 @@ function model(replies: Record<string, string[]>) {
   return { asked, complete };
 }
 
-function setup(replies: Record<string, string[]>, deps?: Pick<MemoryWorkerDeps, "embedder">) {
+function setup(
+  replies: Record<string, string[]>,
+  deps?: Pick<MemoryWorkerDeps, "embedder" | "complete">,
+) {
   const store = Store.open(":memory:");
   const m = model(replies);
   const worker = new MemoryWorker({
@@ -72,6 +75,99 @@ describe("parseJson", () => {
 });
 
 describe("MemoryWorker", () => {
+  it.each(["missing", "blank", "short", "ambiguous", "deleted", "changed", "unseen"])(
+    "rejects a %s lesson update target",
+    async (scenario) => {
+      const { store, worker } = setup(
+        {},
+        {
+          complete: async (system) => {
+            if (system === LESSON_SYSTEM) return LESSON;
+            const key = id.slice(0, 8);
+            if (scenario === "deleted") store.memory.setStatus(id, "deleted");
+            if (scenario === "changed") store.memory.setScope(id, "project:/repo/edit");
+            return JSON.stringify({
+              action: "update",
+              abstract: "Changed lesson",
+              id:
+                scenario === "missing"
+                  ? undefined
+                  : scenario === "blank"
+                    ? " "
+                    : scenario === "short"
+                      ? key[0]
+                      : scenario === "unseen"
+                        ? other
+                        : key,
+            });
+          },
+        },
+      );
+      const {
+        ids: [id, other],
+      } = store.memory.write(
+        [
+          { op: "add", kind: "experience", abstract: "打包签名失败", scope: "project:/repo/a" },
+          { op: "add", kind: "experience", abstract: "Test plan", scope: "project:/repo/c" },
+        ],
+        { actor: "task", source: "task" },
+      );
+      const entry = store.memory.get(id);
+      if (!entry) throw new Error("Missing test entry");
+      const hit = { ...entry, score: 1 };
+      vi.spyOn(store.memory, "searchHybrid").mockResolvedValueOnce(
+        scenario === "ambiguous" ? [hit, { ...hit, id: `${id.slice(0, 8)}-other` }] : [hit],
+      );
+      store.addTranscript("task", "prompt", "Check the build");
+      store.addTranscript("task", "agent", "Done");
+      store.memory.enqueueJob(LESSON_JOB, { taskId: "task", project: "/repo/b", signals: SIGNALS });
+      await worker.drain();
+      expect(store.memory.jobs()[0]?.state).toBe("done");
+      expect(store.memory.get(id)?.status).toBe(scenario === "deleted" ? "deleted" : "active");
+      expect(store.memory.get(other)?.status).toBe("active");
+      expect(store.memory.list({ status: "all" })).toHaveLength(2);
+      store.close();
+    },
+  );
+
+  it("promotes only the selected full id, including its revision, even when two summaries match", async () => {
+    const replies: Record<string, string[]> = {
+      [LESSON_SYSTEM]: [LESSON],
+      [EXPERIENCE_SYSTEM]: [],
+    };
+    const { store, worker } = setup(replies);
+    const {
+      ids: [id, other],
+    } = store.memory.write(
+      [
+        { op: "add", kind: "experience", abstract: "打包签名失败", scope: "project:/repo/a" },
+        {
+          op: "add",
+          kind: "experience",
+          abstract: "Check the certificate",
+          scope: "project:/repo/c",
+        },
+      ],
+      { actor: "task", source: "task" },
+    );
+    replies[EXPERIENCE_SYSTEM].push(
+      JSON.stringify({ action: "update", id, abstract: "Check the certificate" }),
+    );
+    store.addTranscript("task", "prompt", "Check the build");
+    store.addTranscript("task", "agent", "Done");
+    store.memory.enqueueJob(LESSON_JOB, { taskId: "task", project: "/repo/b", signals: SIGNALS });
+    await worker.drain();
+    const next = store.memory.get(id)?.supersededBy;
+    if (!next) throw new Error("Missing replacement");
+    expect(store.memory.get(next)?.scope).toBe("global");
+    expect(store.memory.get(other)?.scope).toBe("project:/repo/c");
+    const [revision] = store.memory.revisions({ memoryId: next });
+    expect(revision.after?.scope).toBe("global");
+    store.memory.undo(revision.batchId);
+    expect(store.memory.get(id)).toMatchObject({ scope: "project:/repo/a", status: "active" });
+    store.close();
+  });
+
   it.each([false, true])("finds related experience when hybrid search fails: %s", async (fails) => {
     const embedder = {
       model: "test",
@@ -388,6 +484,44 @@ describe("reviews catch up (ADR 0090)", () => {
 });
 
 describe("reviews keep the owner's profile card (ADR 0091)", () => {
+  it.each(["created", "edited", "deleted"])(
+    "leaves a field the owner %s during review alone while adding another field",
+    async (scenario) => {
+      const meta = { actor: "owner", source: "owner_edit" } as const;
+      const { store, worker } = setup(
+        {},
+        {
+          complete: async () => {
+            if (scenario === "deleted") {
+              const [row] = store.memory.list({ kinds: ["profile"] });
+              if (!row) throw new Error("Expected a saved name");
+              store.memory.setStatus(row.id, "deleted");
+            } else {
+              store.memory.write([{ op: "add", kind: "profile", abstract: "称呼：小林" }], meta);
+            }
+            return JSON.stringify({
+              operations: [
+                { action: "add", kind: "profile", content: "称呼：小陈", evidence: "叫我小陈" },
+                { action: "add", kind: "profile", content: "身份：教师", evidence: "我是教师" },
+              ],
+            });
+          },
+        },
+      );
+      if (scenario !== "created")
+        store.memory.write([{ op: "add", kind: "profile", abstract: "称呼：老陈" }], meta);
+      store.addHerderTurn("owner", "叫我小陈，我是教师");
+      store.memory.enqueueJob(REVIEW_JOB, { afterId: 0 });
+      await worker.drain();
+      const fields = store.memory.list({ kinds: ["profile"] }).map((r) => r.abstract);
+      expect(fields.sort()).toEqual(
+        scenario === "deleted" ? ["身份：教师"] : ["称呼：小林", "身份：教师"],
+      );
+      expect(store.memory.lastLog("review.dropped")?.text).toContain("profile field changed");
+      store.close();
+    },
+  );
+
   it("keeps facts said in passing on the card and replaces a field that changed", async () => {
     const add = (content: string, evidence: string) => ({
       action: "add",
@@ -919,6 +1053,151 @@ describe("example requests (ADR 0117)", () => {
     model: "test",
     embed: async (texts: readonly string[]) => texts.map(() => new Float32Array([1, 0])),
   };
+
+  it("stops on invalid vectors without retrying or discarding valid siblings", async () => {
+    const valid = Float32Array.of(1, 0);
+    for (const bad of [
+      [],
+      [valid],
+      [valid, valid, valid],
+      [valid, new Float32Array()],
+      [valid, Float32Array.of(0, 0)],
+      [Float32Array.of(0, 0), valid],
+      [valid, Float32Array.of(Number.NaN, 1)],
+      [valid, Float32Array.of(1)],
+    ]) {
+      const embed = vi.fn().mockResolvedValueOnce(bad).mockResolvedValue(undefined);
+      const { store, worker } = setup({}, { embedder: { ...embedder, dimensions: 2, embed } });
+      store.memory.write(
+        [
+          { op: "add", kind: "note", abstract: "one" },
+          { op: "add", kind: "note", abstract: "two" },
+        ],
+        { actor: "review", source: "review" },
+      );
+      await worker.fillVectors();
+      expect(embed).toHaveBeenCalledTimes(1);
+      expect(store.memory.vectors(embedder.model).map((row) => row.vec)).toEqual(
+        bad.length === 2 ? [valid] : [],
+      );
+      store.close();
+    }
+  });
+
+  it("infers an undeclared vector width by majority and retries a malformed first entry", async () => {
+    const v = Float32Array.of(1, 0);
+    const embed = vi
+      .fn()
+      .mockResolvedValueOnce([Float32Array.of(1), v, v])
+      .mockResolvedValueOnce([v]);
+    const { store, worker } = setup({}, { embedder: { ...embedder, embed } });
+    store.memory.write(
+      ["one", "two", "three"].map((abstract) => ({
+        op: "add" as const,
+        kind: "note" as const,
+        abstract,
+      })),
+      { actor: "review", source: "review" },
+    );
+    await worker.fillVectors();
+    expect(store.memory.missingVectors(embedder.model)).toHaveLength(1);
+    await worker.fillVectors();
+    expect(store.memory.vectors(embedder.model).map((r) => r.vec.length)).toEqual([2, 2, 2]);
+    store.close();
+  });
+
+  it("repairs a legacy row of the wrong width using the encoder's declared dimensions", async () => {
+    const { store, worker } = setup({}, { embedder: { ...embedder, dimensions: 2 } });
+    const {
+      ids: [id],
+    } = store.memory.write([{ op: "add", kind: "note", abstract: "legacy", examples: ["where"] }], {
+      actor: "review",
+      source: "review",
+    });
+    store.memory.setVector(id, embedder.model, Float32Array.of(1));
+    store.memory.setExampleVectors(id, embedder.model, [Float32Array.of(1)]);
+    await worker.fillVectors();
+    expect(store.memory.vectors(embedder.model)[0]?.vec.length).toBe(2);
+    expect(store.memory.exampleVectors(embedder.model)[0]?.vec.length).toBe(2);
+    store.close();
+  });
+
+  it("keeps usable examples and later fills just the gaps, even if other vectors fail on retry", async () => {
+    const a = Float32Array.of(1, 0);
+    const b = Float32Array.of(0, 1);
+    const zero = Float32Array.of(0, 0);
+    const embed = vi.fn().mockResolvedValueOnce([zero, b]).mockResolvedValueOnce([a, zero]);
+    const { store, worker } = setup({}, { embedder: { ...embedder, embed } });
+    const {
+      ids: [id],
+    } = store.memory.write(
+      [{ op: "add", kind: "note", abstract: "release", examples: ["ship", "publish"] }],
+      { actor: "review", source: "review" },
+    );
+    store.memory.setVector(id, embedder.model, a);
+    await worker.fillVectors();
+    expect(store.memory.exampleVectors(embedder.model)).toEqual([{ id, vec: b }]);
+    expect(store.memory.missingExampleVectors(embedder.model)).toHaveLength(1);
+    await worker.fillVectors();
+    expect(store.memory.exampleVectors(embedder.model).map((row) => row.vec)).toEqual(
+      expect.arrayContaining([a, b]),
+    );
+    expect(store.memory.missingExampleVectors(embedder.model)).toEqual([]);
+    expect(embed).toHaveBeenCalledTimes(2);
+    store.close();
+  });
+
+  it("keeps dimensions consistent with stored entries and does not keep invalid example vectors", async () => {
+    const good = Float32Array.of(1, 0);
+    const embed = vi
+      .fn()
+      .mockResolvedValueOnce([Float32Array.of(1)])
+      .mockResolvedValueOnce([Float32Array.of(0, 0)])
+      .mockResolvedValueOnce([good]);
+    const { store, worker } = setup({}, { embedder: { ...embedder, embed } });
+    const {
+      ids: [id],
+    } = store.memory.write(
+      [{ op: "add", kind: "note", abstract: "release", examples: ["prepare shipping"] }],
+      { actor: "review", source: "review" },
+    );
+    store.memory.setVector(id, embedder.model, good);
+    for (let i = 0; i < 2; i++) {
+      await worker.fillVectors();
+      expect(store.memory.exampleVectors(embedder.model)).toEqual([]);
+    }
+    await worker.fillVectors();
+    expect(store.memory.exampleVectors(embedder.model)).toEqual([{ id, vec: good }]);
+    store.close();
+  });
+
+  it("discards vectors computed for examples edited while embedding", async () => {
+    const { store, worker } = setup(
+      {},
+      {
+        embedder: {
+          model: "test",
+          embed: async () => {
+            store.memory.setExamples(id, ["new example"]);
+            return [Float32Array.of(0, 1)];
+          },
+        },
+      },
+    );
+    const {
+      ids: [id],
+    } = store.memory.write(
+      [{ op: "add", kind: "note", abstract: "release", examples: ["old example"] }],
+      { actor: "review", source: "review" },
+    );
+    store.memory.setVector(id, embedder.model, Float32Array.of(1, 0));
+    await worker.fillVectors();
+    expect(store.memory.exampleVectors(embedder.model)).toEqual([]);
+    expect(store.memory.missingExampleVectors(embedder.model).map((r) => r.examples)).toEqual([
+      ["new example"],
+    ]);
+    store.close();
+  });
 
   it("a review writes them with each entry but the profile card", async () => {
     const { store, worker } = setup({

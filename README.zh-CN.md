@@ -119,6 +119,8 @@ node packages/cli/bin/agentherd.ts start
 
 运行 `pnpm agent:eval` 可离线回放 12 个合成任务。打开 `out/agent-evals/report.html` 查看结果。[评测指南](docs/agent-evals.md)介绍了如何检查工具调用、对比提示词和模型，以及检测回归。
 
+运行 `pnpm memory:eval --holdout` 可用本地缓存的向量模型和合成查询[对比记忆检索效果](docs/memory-retrieval.md)。没有缓存时可加 `--lexical-only` 仅测试关键词检索。
+
 ## 参与贡献
 
 新增功能（`feat`）必须先提交 [Feature Issue](https://github.com/zszz3/AgentHerd/issues/new?template=feature.yml)，等维护者或项目协作者在 Issue 中明确同意后，才能开始开发或提交 PR。

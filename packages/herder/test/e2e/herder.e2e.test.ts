@@ -122,6 +122,62 @@ describe("E2E-HERDER-HOST-OS", () => {
   });
 });
 
+describe("E2E-MEMORY-PROJECT-LESSONS", () => {
+  it.each([true, false])(
+    "scopes experience in the actual task prompt (project selected: %s)",
+    async (selected) => {
+      const { channel, store, herd, herder, faux } = await setup(ONE_TURN);
+      const [here, elsewhere, common] = store.memory.write(
+        [
+          {
+            op: "add",
+            kind: "experience",
+            abstract: "Check notes in this project",
+            scope: `project:${dir}`,
+          },
+          {
+            op: "add",
+            kind: "experience",
+            abstract: "Check notes in a different project",
+            scope: `project:${join(dir, "different")}`,
+          },
+          { op: "add", kind: "experience", abstract: "Check notes in every project" },
+        ],
+        { actor: "task", source: "task" },
+      ).ids;
+      if (!here || !elsewhere || !common) throw new Error("Missing seeded lesson");
+      const ownerText = "Check notes";
+      faux.setResponses([
+        fauxAssistantMessage(
+          [
+            fauxToolCall("session_start", {
+              name: ownerText,
+              ownerText,
+              profile: "mock",
+              ...(selected ? { project: dir } : {}),
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("Checking notes."),
+        fauxAssistantMessage("Notes checked."),
+      ]);
+      await channel.say(selected ? `在 ${dir} 里 ${ownerText}` : ownerText);
+      await until(() => reports(channel).length === 1);
+      await herder.idle();
+      const [task] = herd.tasks();
+      if (!task) throw new Error("Task did not start");
+      const prompt = store.transcript(task.id).find((entry) => entry.role === "prompt")?.text ?? "";
+      expect(prompt).toContain("Check notes in every project");
+      expect(prompt).not.toContain("Check notes in a different project");
+      expect(prompt.includes("Check notes in this project")).toBe(selected);
+      expect(store.memory.get(here)?.accessCount).toBe(selected ? 1 : 0);
+      expect(store.memory.get(elsewhere)?.accessCount).toBe(0);
+      expect(store.memory.get(common)?.accessCount).toBe(1);
+    },
+  );
+});
+
 describe("E2E-RUN-FROM-CHAT", () => {
   it("a plain message starts a task with the owner's words, then the report arrives", async () => {
     const { channel, herd, herder, faux } = await setup(ONE_TURN);

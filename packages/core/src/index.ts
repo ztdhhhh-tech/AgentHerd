@@ -170,6 +170,13 @@ export {
   UnknownTokenError,
 } from "./mcp-gateway.ts";
 export {
+  type HybridOptions,
+  type MemoryFilter,
+  type MemoryStrategy,
+  sameMemoryScope,
+  validMemoryVector,
+} from "./memory-retrieval.ts";
+export {
   ABSTRACT_MAX_CHARS,
   BODY_MAX_CHARS,
   CASE_JOB,

@@ -813,6 +813,7 @@ export function herderTools(
                 `${args.name.trim()}\n${args.ownerText}`,
                 host.embedder,
                 host.memoryComplete,
+                cwd ?? null,
               );
         // Model-written context must not expand the work authorized for the owner's account.
         const added = explicit
