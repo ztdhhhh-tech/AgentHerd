@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentProfile } from "@agentherd/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { reportedExitCode } from "../src/connection.ts";
 import {
   type AgentConnection,
   CLOSE_GRACE_MS,
@@ -87,6 +88,23 @@ turns:
         on_reject: end_turn
     - message: "ran"
 `;
+
+describe("agent-reported exit evidence", () => {
+  it("accepts only unambiguous numeric exit codes and ignores all raw diagnostics", () => {
+    expect(reportedExitCode({ exitCode: 0, stdout: "private" })).toBe(0);
+    expect(reportedExitCode({ exit_code: 7 })).toBe(7);
+    for (const value of [
+      null,
+      0,
+      "completed",
+      { exitCode: "0" },
+      { exitCode: -1 },
+      { exitCode: 0, exit_code: 1 },
+      { exitCode: 1.2 },
+    ])
+      expect(reportedExitCode(value)).toBeUndefined();
+  });
+});
 
 describe("sessionUsage", () => {
   it("projects only context counts and an optional known cost unit", () => {

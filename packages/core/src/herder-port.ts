@@ -121,12 +121,14 @@ export interface AskedWords {
 
 /** Something a task ran, as its agent reported it. Untrusted. */
 export interface RanStep {
+  reportedExitCode?: number;
   what: string;
   status?: string;
 }
 
 /** What the Herder checks a delegated task's result against (ADR 0136). */
 export interface ResultCheck {
+  workspace?: import("./task-verification.ts").WorkspaceFacts;
   asked: AskedWords[];
   ran: RanStep[];
   /** Earlier steps left out of `ran`. */

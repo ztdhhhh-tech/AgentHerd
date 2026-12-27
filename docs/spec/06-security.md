@@ -19,6 +19,17 @@ a mistake with the user's shell. This spec lists the rules that keep that power 
 | Agent content → Herder prompt | Agent output (commands, files, transcripts) is untrusted. It is quoted as data in prompts and can never change rules or mode. |
 | Task-copy Git push → remote | The policy applies to detected ACP Git push requests for the entire task-copy session, regardless of the command's directory. The original push is denied. AgentHerd can publish only from inside the copy through this approval, using a clean commit without the owner's uncommitted files, ignored local settings or snapshot history ([ADR 0111](../adr/0111-a-task-push-publishes-a-clean-branch.md)). The policy does not isolate filesystem access. |
 
+### Workflow test execution
+
+The owner chooses a relative Node test path in a Git workflow. A test never comes
+from a model proposal. The approval pipeline runs first. An enforced denial blocks
+execution. All other outcomes still need a separate, unbatched owner decision before
+every invocation. The host uses a fixed executable and argument list, a temporary
+home, a minimal environment, a deadline and a process-tree stop on cancellation.
+It compares the test, required files and HEAD before approval and before and after
+execution. A change invalidates the test result. These checks do not isolate untrusted
+project code from the filesystem or network. See [ADR 0147](../adr/0147-verify-workflow-results.md).
+
 ### Mailbox scripts and readers
 
 A script preview executes with the owner's privileges. Only an owner turn or the local

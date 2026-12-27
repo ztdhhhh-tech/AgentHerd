@@ -53,14 +53,22 @@ function wordsOf(prompt: string): AskedWords | undefined {
 }
 
 /** What a task ran, each step once with its last status, latest last. */
-export function ranOf(entries: readonly TranscriptEntry[]): { ran: RanStep[]; ranCut: number } {
+export function ranOf(
+  entries: readonly TranscriptEntry[],
+  codes?: ReadonlyMap<string, number>,
+): { ran: RanStep[]; ranCut: number } {
   const steps = new Map<string, RanStep>();
   for (const e of entries) {
     if (e.role !== "tool" || /(?:^|[:/_])herd_[a-z]+$/.test(e.text)) continue;
     // Taken out first, so a step that ran again moves to the end.
     steps.delete(e.text);
     const status = e.status === undefined ? {} : { status: e.status };
-    steps.set(e.text, { what: short(e.text), ...status });
+    const reportedExitCode = codes?.get(e.text);
+    steps.set(e.text, {
+      what: short(e.text),
+      ...status,
+      ...(reportedExitCode === undefined ? {} : { reportedExitCode }),
+    });
   }
   const all = [...steps.values()];
   return { ran: all.slice(-RAN_SHOWN), ranCut: Math.max(0, all.length - RAN_SHOWN) };
@@ -86,7 +94,8 @@ export function checkOf(ctx: HerdContext, f: Following): ResultCheck | undefined
   if (asked.length === 0) return undefined;
   return {
     asked,
-    ...ranOf(store.transcript(taskId)),
+    ...ranOf(store.transcript(taskId), f.turn.reportedCodes),
+    ...(f.turn.workspaceFacts ? { workspace: f.turn.workspaceFacts } : {}),
     // A no from before the owner's last words says nothing about what they want now.
     refused: store.refusedSteps(taskId, lastAsked(prompts)).slice(-REFUSED_SHOWN).map(short),
     canSendBack: canSendBack(f),

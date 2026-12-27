@@ -14,6 +14,7 @@ import {
   tools,
   traceTime,
 } from "../../task-trace";
+import { VerificationResults } from "./WorkflowVerification";
 
 const tones: Record<TaskSpan["status"], Tone> = {
   running: "blue",
@@ -255,6 +256,7 @@ function Trace({ data, initial }: { data: TaskTraceView; initial: string | undef
   const { root, steps, range, duration } = current;
   const response = steps.find((s) => s.span.kind === "firstOutput");
   const usage = root.usage;
+  const checks = (data.checks ?? []).filter((c) => c.turnId === root.id);
   return (
     <>
       {data.truncated && (
@@ -329,6 +331,11 @@ function Trace({ data, initial }: { data: TaskTraceView; initial: string | undef
                   : "未上报"}
               </span>
               <span>会话累计费用　{usage?.cost ? amount(usage.cost) : "未上报"}</span>
+            </div>
+          )}
+          {!!checks.length && (
+            <div className="px-4 pb-3">
+              <VerificationResults checks={checks} />
             </div>
           )}
           <div className="overflow-x-auto">

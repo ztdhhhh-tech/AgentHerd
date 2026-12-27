@@ -24,6 +24,7 @@ import {
 } from "../../workflows";
 import { WorkflowEditor } from "./WorkflowEditor";
 import { RunBadge, StepBadge, WorkflowGraph } from "./WorkflowGraph";
+import { Criteria, VerificationResults } from "./WorkflowVerification";
 
 type Change = (action: WorkflowAction) => void;
 const muted = "text-ink-muted text-xs leading-relaxed";
@@ -131,6 +132,8 @@ function StepDetail({
         {node.startedAt && ` · ${taskFullTime(node.startedAt)} 开始`}
         {node.endedAt && ` · ${taskFullTime(node.endedAt)} 结束`}
       </p>
+      {node.verify && <Criteria rule={node.verify} />}
+      {node.checks?.length ? <VerificationResults checks={node.checks} /> : null}
       {node.error && (
         <p className="selectable break-words rounded-md bg-danger-soft px-3 py-2 text-danger-text text-sm">
           {node.error}
@@ -151,6 +154,7 @@ function StepDetail({
               {path}
             </div>
           ))}
+          {node.verify && <p>验收结果仅限任务副本，保留的项目版本需要另行核实。</p>}
         </div>
       )}
       {actionable && confirm && (

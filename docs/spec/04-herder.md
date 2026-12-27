@@ -341,6 +341,12 @@ way. When the Herder fails or takes over `VOICE_TIMEOUT_MS` (3 minutes) the body
 「主管暂时说不了话，agent 的原话在下面。」 (a notice falls back to the agent's summary).
 Approval cards and other notices are not voiced.
 
+For a delegated Git task the Herder also sees the number of files copied back,
+conflicts and whether a new task commit could be confirmed. Structured exit
+codes from ACP tools are labelled as agent reports. Only the separate
+[owner-selected verification](../adr/0147-verify-workflow-results.md) records
+an independent host test exit.
+
 **The check** ([ADR 0136](../adr/0136-the-herder-checks-a-result-before-telling-it.md)). The result
 of a task the Herder started is first compared, in the same turn, with what the owner asked: the
 request carries their words to the task (never GitHub news or AgentHerd's own prompts), the

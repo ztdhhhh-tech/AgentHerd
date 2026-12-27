@@ -54,6 +54,7 @@ export function changeAgent(node: WorkflowNode, profileId: string): WorkflowNode
     changed.prompt = "";
     changed.needs = [];
     changed.retries = 0;
+    if (changed.verify) changed.verify = { ...changed.verify, corrections: 0 };
   }
   return changed;
 }
@@ -116,6 +117,16 @@ export function planError(plan: WorkflowPlan, profiles: string[]) {
   if (!plan.nodes.length || plan.nodes.length > 16) return "每个计划需要 1 至 16 个节点。";
   for (const [i, n] of plan.nodes.entries()) {
     const name = `节点 ${i + 1}`;
+    if (n.verify) {
+      const { files, commit, test, corrections } = n.verify;
+      if (!plan.project) return `${name} 的验收需要 Git 项目。`;
+      if (!files.length && !commit && !test) return `${name} 请至少设置一项验收要求。`;
+      if (files.length > 12 || files.some((f) => !f.trim()) || new Set(files).size !== files.length)
+        return `${name} 请检查文件路径、数量与重复项。`;
+      if (test && !/\.(test|spec)\.[cm]?[jt]s$/i.test(test))
+        return `${name} 请使用 .test 或 .spec 命名的 Node 测试文件。`;
+      if (manualOnly(n.profileId) && corrections) return `${name} 只接受本人指令，不能自动修正。`;
+    }
     if (!n.title.trim() || n.title.length > 100) return `${name} 需要 1 至 100 字的名称。`;
     if (!n.prompt.trim() || n.prompt.length > 4000) return `${name} 需要 1 至 4,000 字的任务指令。`;
     if (!profiles.includes(n.profileId)) return `${name} 的 Agent 不可用，请重新选择。`;
@@ -181,6 +192,9 @@ export function graphLayout(nodes: WorkflowNode[]) {
 
 const messages: Record<string, string> = {
   "Invalid workflow plan": "计划不完整，请检查后重试。",
+  "Invalid workflow verification":
+    "请检查验收规则，路径必须位于项目内且不能包含隐藏目录、通配符或上级路径。",
+  "Verification needs a Git project": "结果验收需要 Git 项目。",
   "Invalid workflow goal": "请检查协作目标。",
   "Invalid workflow project": "项目不可用，请选择有效的 Git 仓库。",
   "Invalid workflow concurrency": "请将并发数设为 1 至 4。",

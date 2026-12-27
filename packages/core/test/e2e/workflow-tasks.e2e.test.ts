@@ -120,6 +120,163 @@ async function fixture(
   return { herd, store, channel, project, home, initialize, start, git, tokens };
 }
 
+describe("E2E-TASK-VERIFICATION", () => {
+  const test = "accept.test.mjs";
+  const spec = { files: ["app/shared.txt"], commit: true, test, corrections: 1 };
+  const check = `import {test} from "node:test";
+ import {readFileSync} from "node:fs";
+ import assert from "node:assert/strict";
+ test("check file",()=>{assert.equal(readFileSync("app/shared.txt","utf8").trim(),"fixed")});`;
+
+  it("checks a real failed test, corrects once in the same worktree and releases dependents only after fresh approval", async () => {
+    const script = `turns:
+  - - message: "Claimed complete"
+  - - request_permission:
+        toolCall: {id: hold, title: "Repair", kind: edit, paths: ["app/shared.txt"]}
+        expect: allow
+    - message: "Corrected"
+`;
+    const { store, channel, initialize, start, project, git } = await fixture({
+      build: script,
+      review: success,
+    });
+    initialize();
+    writeFileSync(join(project, test), check);
+    git("add", "--", test);
+    git("commit", "-qm", "Require the new value");
+    const original = git("rev-parse", "HEAD");
+    const { until, current } = start(
+      [{ ...node("build"), verify: spec }, node("review", ["build"])],
+      project,
+    );
+    const waiting = async (title: string) => {
+      await until(() => store.openItems().some((i) => i.messageRef && i.title.includes(title)));
+      const item = store.openItems().find((i) => i.title.includes(title));
+      if (!item) throw new Error("Missing approval");
+      return item;
+    };
+    const first = await waiting("Run project test");
+    await channel.tap(first.id, "allow", "stranger");
+    expect(store.getItem(first.id)?.state).toBe("open");
+    await channel.tap(first.id, "allow");
+    const repair = await waiting("Repair");
+    expect(repair.sessionId).toBe(first.sessionId);
+    expect(repair.cwd).toBe(first.cwd);
+    const prompts = store.prompts(first.sessionId);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]?.text).toContain("exit code 1");
+    expect(prompts[1]?.text).not.toContain("AssertionError");
+    expect(current().nodes[1]?.taskId).toBeUndefined();
+    writeFileSync(join(repair.cwd, "app", "shared.txt"), "fixed\n");
+    git("-C", repair.cwd, "add", "--", "app/shared.txt");
+    git("-C", repair.cwd, "commit", "-qm", "Fix sample");
+    const commit = git("-C", repair.cwd, "rev-parse", "HEAD").trim();
+    await channel.tap(repair.id, "allow");
+    const second = await waiting("Run project test");
+    expect(second.id).not.toBe(first.id);
+    expect(readFileSync(join(project, "app", "shared.txt"), "utf8")).toBe("initial\n");
+    await channel.tap(second.id, "allow");
+    const final = await until((r) => r.status === "succeeded" || r.status === "failed");
+    expect(final.nodes[0]?.checks).toMatchObject([
+      {
+        round: 1,
+        status: "failed",
+        correcting: true,
+        commit: null,
+        test: { status: "failed", exitCode: 1, failed: 1 },
+      },
+      {
+        round: 2,
+        status: "passed",
+        correcting: false,
+        commit,
+        test: { status: "passed", exitCode: 0, passed: 1 },
+        files: [{ status: "passed" }],
+      },
+    ]);
+    expect(final.status).toBe("succeeded");
+    const spans = store.traces.list(first.sessionId);
+    expect(spans.filter((s) => s.kind === "verification").map((s) => s.status)).toEqual([
+      "error",
+      "ok",
+    ]);
+    expect(final.nodes[0]?.checks?.map((r) => r.turnId)).toEqual(
+      spans.filter((s) => s.kind === "turn").map((s) => s.id),
+    );
+    expect(git("rev-parse", "HEAD")).toBe(original);
+    expect(readFileSync(join(project, "app", "shared.txt"), "utf8")).toBe("fixed\n");
+    expect(final.nodes.map((n) => n.attempts)).toEqual([1, 1]);
+  }, 45000);
+
+  it("refuses to trust a test that supplies the very change it is meant to verify", async () => {
+    const { store, channel, initialize, start, project, git } = await fixture({ build: success });
+    initialize();
+    writeFileSync(
+      join(project, test),
+      `import {test} from "node:test"; import{writeFileSync} from "node:fs";test("no credit",()=>writeFileSync("app/shared.txt","self-written"))`,
+    );
+    git("add", "--", test);
+    git("commit", "-qm", "Add fixture");
+    const { until } = start([{ ...node("build"), verify: { ...spec, commit: false } }], project);
+    await until(() => store.openItems().some((i) => i.messageRef));
+    const item = store.openItems()[0];
+    if (!item) throw new Error("Missing approval");
+    await channel.tap(item.id, "allow");
+    const run = await until((r) => r.status === "failed" || r.status === "succeeded");
+    expect(run.status).toBe("failed");
+    expect(run.nodes[0]?.checks).toMatchObject([{ status: "unverified", correcting: false }]);
+  }, 30000);
+  it("never accepts an unchanged file based on a success message and bounds correction turns", async () => {
+    const { store, initialize, start, project } = await fixture({
+      build: "turns:\n  - - message: all done\n  - - message: fixed\n  - - message: success\n",
+      review: success,
+    });
+    initialize();
+    const { until } = start(
+      [
+        { ...node("build"), verify: { files: spec.files, commit: false, corrections: 2 } },
+        node("review", ["build"]),
+      ],
+      project,
+    );
+    const run = await until((r) => r.status === "failed");
+    expect(run.nodes[0]?.checks?.map((r) => r.correcting)).toEqual([true, true, false]);
+    expect(store.prompts(run.nodes[0]?.taskId ?? "")).toHaveLength(3);
+    expect(run.nodes[1]?.status).toBe("blocked");
+  }, 30000);
+
+  it.each(["deny", "change", "cancel"] as const)(
+    "does not run a verification file or retry after %s",
+    async (action) => {
+      const { store, channel, initialize, start, project, git, herd } = await fixture({
+        build: success,
+      });
+      initialize();
+      writeFileSync(join(project, test), check);
+      git("add", "--", test);
+      git("commit", "-qm", "Initial test");
+      const { until } = start([{ ...node("build"), verify: spec }], project);
+      const waiting = await until(() => store.openItems().some((i) => i.messageRef));
+      const item = store.openItems()[0];
+      if (!item) throw new Error("Missing test approval");
+      if (action === "cancel") {
+        herd.workflows.act(waiting.id, waiting.revision, { type: "cancel" });
+        await until(() => !store.openItems().length && !herd.openTasks().length);
+      } else {
+        if (action === "change") writeFileSync(join(item.cwd, test), `${check}\n`);
+        await channel.tap(item.id, action === "deny" ? "deny" : "allow");
+        const run = await until((r) => r.status === "failed");
+        expect(run.nodes[0]?.checks?.at(-1)?.test).toMatchObject({
+          status: action === "deny" ? "refused" : "unverified",
+          exitCode: null,
+        });
+      }
+      expect(store.prompts(item.sessionId)).toHaveLength(1);
+    },
+    30000,
+  );
+});
+
 describe("E2E-WORKFLOW-TASKS", () => {
   it("isolates parallel edits, leaves the first copy-back intact and waits for conflict resolution", async () => {
     const { initialize, project, start, store, channel, herd, git } = await fixture({

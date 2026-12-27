@@ -28,6 +28,7 @@ export const traceKinds = [
   "approval",
   "sync",
   "report",
+  "verification",
   "disconnect",
 ] as const;
 export const traceStatuses = [
@@ -120,6 +121,10 @@ export class TaskTrace {
     this.source = source;
     this.root = { id: randomUUID(), taskId, kind, startedAt, status: "running" };
     this.save(this.root);
+  }
+
+  get id(): string {
+    return this.root.id;
   }
 
   private now() {

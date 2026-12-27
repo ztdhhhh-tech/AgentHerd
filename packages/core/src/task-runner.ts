@@ -47,6 +47,7 @@ import {
   withUntold,
 } from "./task-report.ts";
 import { TaskTrace } from "./task-trace.ts";
+import { type VerificationSpec, verifiedCommit, verifyTurn } from "./task-verification.ts";
 import { projectName, taskTitle } from "./tasks.ts";
 import type { CoreTexts } from "./texts.ts";
 import { validateWorkflowProject } from "./workflow-plan.ts";
@@ -96,8 +97,12 @@ function interrupted(error: unknown): error is AcpTimeoutError | AcpDisconnected
   return error instanceof AcpTimeoutError || error instanceof AcpDisconnectedError;
 }
 
-/** One approved node gets one prompt. Its scheduler owns retries and downstream release. */
+/** Only explicitly configured verification can request another turn inside an attempt. */
 interface WorkflowAttempt {
+  verify?: VerificationSpec;
+  round: number;
+  repair?: string;
+  checking?: ReturnType<typeof verifyTurn>;
   abort: AbortController;
   onTask: WorkflowLaunch["onTask"];
   task?: Following;
@@ -164,12 +169,21 @@ export class TaskRunner {
   }: WorkflowLaunch): Promise<WorkflowOutcome> {
     const { ctx } = this;
     const ownerOnly = requiresOwnerRequest(node.profileId);
-    if (ownerOnly && (node.needs.length || node.retries || prompt !== node.prompt)) {
+    if (
+      ownerOnly &&
+      (node.needs.length || node.retries || node.verify?.corrections || prompt !== node.prompt)
+    ) {
       return { status: "failed", error: "This profile requires the owner's independent request." };
     }
     const stopped = (): WorkflowOutcome => ({ status: "failed", error: "Workflow task stopped." });
     if (signal.aborted || this.stopping) return stopped();
-    const attempt: WorkflowAttempt = { abort: new AbortController(), prompted: false, onTask };
+    const attempt: WorkflowAttempt = {
+      abort: new AbortController(),
+      prompted: false,
+      onTask,
+      round: 0,
+      ...(node.verify ? { verify: node.verify } : {}),
+    };
     const stop = () => {
       if (attempt.task) this.endLater(attempt.task.task.id, ctx.texts.endedByOwner);
       attempt.abort.abort();
@@ -190,8 +204,22 @@ export class TaskRunner {
         false,
         attempt,
       );
-      const result = await turn;
+      let result = await turn;
       const f = attempt.task;
+      while (
+        f &&
+        !f.ended &&
+        !signal.aborted &&
+        !this.stopping &&
+        attempt.repair &&
+        !ownerOnly &&
+        attempt.verify &&
+        attempt.round <= attempt.verify.corrections
+      ) {
+        const repair = attempt.repair;
+        delete attempt.repair;
+        result = await this.firstPrompt(f, repair, [], "herder");
+      }
       if (
         !f ||
         f.ended ||
@@ -618,6 +646,14 @@ export class TaskRunner {
     trace?.phase("sync");
     try {
       const { applied, conflicts } = await ctx.workspaces.afterTurn(ws, f.task.id);
+      if (f.busy && !workflow) {
+        const commit = await verifiedCommit(ws).catch(() => undefined);
+        f.turn.workspaceFacts = {
+          applied: applied.length,
+          conflicts: conflicts.length,
+          ...(commit ? { commit } : {}),
+        };
+      }
       if (applied.length > 0 || conflicts.length > 0) {
         ctx.store.audit("workspace.synced", { taskId: f.task.id, applied, conflicts });
       }
@@ -1164,6 +1200,8 @@ export class TaskRunner {
   /** Cancels the current turn of a task, if one is running. */
   async cancelTurn(taskId: string): Promise<void> {
     const f = this.ctx.following.get(taskId);
+    if (f && this.workflows.get(f)?.checking)
+      return this.endTask(taskId, this.ctx.texts.endedByOwner);
     if (f === undefined || f.ended) throw new Error(`task ${taskId} is not open`);
     f.ownerAttempt?.abort();
     if (f.busy && f.connection !== undefined && f.agentSessionId !== undefined) {
@@ -1195,6 +1233,8 @@ export class TaskRunner {
       ctx.registry.set(taskId, "error");
     }
     f.ended = true;
+    const attempt = this.workflows.get(f);
+    if (attempt?.checking) attempt.abort.abort();
     f.ownerAttempt?.abort();
     f.endedWhy = why;
     f.endedAt = ctx.clock.now().toISOString();
@@ -1232,6 +1272,7 @@ export class TaskRunner {
     // Start shutting down before a channel update can block cleanup.
     const closed = connection?.close();
     await Promise.all([closed, f.expiring, ctx.inbox.expireSession(taskId, why)]);
+    await this.workflows.get(f)?.checking?.catch(() => {});
     delete f.expiring;
     if (lostBackground) await sendReport(ctx, f, ctx.texts.failedBody(why), null);
     await this.closeWorkspace(f);
@@ -1381,6 +1422,17 @@ export class TaskRunner {
       connection.on("update", (u) => {
         if (u.sessionId !== agentSessionId) return;
         this.traces.get(f)?.update(u);
+        if (u.toolCall?.kind === "execute") {
+          const command = ctx.store.memory.redact(u.toolCall.command ?? u.toolCall.title);
+          f.turn.reportedCodes ??= new Map();
+          const known = f.turn.reportedCodes;
+          // Never use a previous call's exit code for a new invocation of the same command.
+          if (u.type === "tool_call" || u.status) known.delete(command);
+          if (u.reportedExitCode !== undefined) {
+            known.set(command, u.reportedExitCode);
+            if (known.size > 40) known.delete(known.keys().next().value ?? "");
+          }
+        }
         if (u.type === "message") {
           f.turn.text += u.text ?? "";
           f.pending = (f.pending ?? "") + (u.text ?? "");
@@ -1981,6 +2033,64 @@ export class TaskRunner {
       f.turnsEnded = (f.turnsEnded ?? 0) + 1;
       flushReply(ctx, f);
       ctx.store.audit("turn.ended", { sessionId, stopReason });
+      const stated = ctx.following.get(sessionId)?.report;
+      if (
+        workflow?.verify &&
+        f.finished &&
+        !f.ended &&
+        !this.stopping &&
+        (!stated || stated.state === "ready") &&
+        (f.turn.text.trim() !== "" || stated?.summary.trim()) &&
+        !f.pushNote
+      ) {
+        await ctx.inbox.expireSession(sessionId, ctx.texts.turnEnded);
+        if (f.ended || this.stopping || workflow.abort.signal.aborted)
+          return { sessionId, stopReason: "cancelled" };
+        trace.phase("verification");
+        workflow.round++;
+        workflow.checking = verifyTurn(
+          ctx,
+          f,
+          trace.id,
+          workflow.verify,
+          workflow.round,
+          workflow.abort.signal,
+        );
+        const verification = await workflow.checking.finally(() => {
+          delete workflow.checking;
+        });
+        const { result, prompt: repair } = verification;
+        trace.endPhase(
+          result.status === "passed"
+            ? "ok"
+            : result.test?.status === "refused"
+              ? "denied"
+              : "error",
+        );
+        const note =
+          ctx.opts.locale === "en"
+            ? `Verification ${result.round}: ${result.status}.`
+            : `第 ${result.round} 次验收${result.status === "passed" ? "通过" : result.status === "failed" ? "未通过" : "无法确认"}。`;
+        ctx.store.addTranscript(sessionId, "note", note);
+        if (f.ended || workflow.abort.signal.aborted) return { sessionId, stopReason: "cancelled" };
+        if (repair) {
+          workflow.repair = repair;
+          f.finished = false;
+          delete f.report;
+          ctx.registry.set(sessionId, "idle");
+          setReport(ctx, f, note);
+          trace.finish("error", "failed");
+          return { sessionId, stopReason };
+        }
+        if (result.status !== "passed") {
+          workflow.problem = note;
+          f.finished = false;
+          f.failed = true;
+          delete f.report;
+          f.turn.text = `${note}\n\n${f.turn.text}`;
+          trace.finish("error", "failed");
+        }
+      }
       // The owner reads the report with the task's changes already in the project folder.
       const conflicts = await this.syncOut(f);
       ctx.registry.set(sessionId, "idle");
@@ -2023,7 +2133,7 @@ export class TaskRunner {
           !told,
         );
         if (back !== undefined) {
-          if (workflow) workflow.problem = "The task result needs a follow-up.";
+          if (workflow) workflow.problem ??= "The task result needs a follow-up.";
           else this.queueSendBack(f, back.prompt);
         }
       }

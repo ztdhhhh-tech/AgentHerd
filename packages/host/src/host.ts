@@ -47,6 +47,7 @@ import {
   validateWorkflowDraft,
   validateWorkflowPlan,
   validateWorkflowProject,
+  verificationLog,
   writeActionChoice,
 } from "@agentherd/core";
 import { Devices } from "@agentherd/devices";
@@ -1928,8 +1929,10 @@ export class Host implements HostApi {
 
   taskTrace(taskId: string): TaskTraceView {
     const traces = this.herd?.store.traces;
+    const checks = this.herd ? verificationLog(this.herd.store, taskId) : [];
     return {
       spans: traces?.list(taskId) ?? [],
+      ...(checks.length ? { checks } : {}),
       truncated: traces?.truncated(taskId) ?? false,
       now: Date.now(),
     };

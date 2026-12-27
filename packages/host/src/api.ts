@@ -27,6 +27,7 @@ import type {
   TaskTier,
   TaskTold,
   TranscriptEntry,
+  VerificationRecord,
   WorkflowAction,
   WorkflowDraft,
   WorkflowPlan,
@@ -63,6 +64,8 @@ export type {
   RoutingView,
   ScheduleWhen,
   TaskSpan,
+  VerificationRecord,
+  VerificationSpec,
   WorkflowAction,
   WorkflowDraft,
   WorkflowNode,
@@ -201,6 +204,7 @@ export interface TasksView {
 /** The retained spans for one task, in creation order. Times are Unix milliseconds. */
 export interface TaskTraceView {
   spans: TaskSpan[];
+  checks?: VerificationRecord[];
   truncated: boolean;
   /** Host time, for measuring work that is still running. */
   now: number;

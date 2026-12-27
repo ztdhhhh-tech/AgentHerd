@@ -11,6 +11,26 @@ import {
 } from "../src/prompt.ts";
 
 describe("the Herder reads a bounded amount of each input (ADR 0083)", () => {
+  it("distinguishes a tool's exit report from host-observed workspace facts", () => {
+    const prompt = voicePrompt({
+      kind: "report",
+      taskId: "a",
+      title: "Example",
+      result: "done",
+      reply: "Success",
+      check: {
+        asked: [{ by: "owner", text: "Fix the tests" }],
+        ran: [{ what: "node --test", status: "completed", reportedExitCode: 1 }],
+        ranCut: 0,
+        refused: [],
+        canSendBack: false,
+        workspace: { applied: 2, conflicts: 1 },
+      },
+    });
+    expect(prompt).toContain("agent-reported exit 1");
+    expect(prompt).toContain("copied back 2 file(s) and observed 1 conflict(s)");
+    expect(prompt).toContain("No task commit verified");
+  });
   it("keeps short text as it is and says how much a long one left out", () => {
     expect(cutInput("短", 10, "x")).toBe("短");
     expect(cutInput("abcdefghij12345", 10, "the card holds it")).toBe(

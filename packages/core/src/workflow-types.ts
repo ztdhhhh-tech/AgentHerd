@@ -1,3 +1,5 @@
+import type { VerificationRecord, VerificationSpec } from "./task-verification.ts";
+
 export interface WorkflowNode {
   id: string;
   title: string;
@@ -7,6 +9,7 @@ export interface WorkflowNode {
   needs: string[];
   approval: boolean;
   retries: number;
+  verify?: VerificationSpec;
 }
 
 export interface WorkflowPlan {
@@ -45,6 +48,7 @@ export interface WorkflowStep extends WorkflowNode {
   conflicts?: string[];
   conflictCount?: number;
   approved?: boolean;
+  checks?: VerificationRecord[];
 }
 export interface WorkflowRun extends Omit<WorkflowPlan, "nodes"> {
   id: string;

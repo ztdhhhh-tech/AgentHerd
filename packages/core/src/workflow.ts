@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { Clock } from "./clock.ts";
 import type { Store } from "./store.ts";
+import { verificationLog } from "./task-verification.ts";
 import { validateWorkflowPlan, validateWorkflowProject } from "./workflow-plan.ts";
 import {
   applyAction,
@@ -297,6 +298,12 @@ export class Workflows {
     if (!live || signal.aborted) return;
     const { run, node } = live;
     node.endedAt = this.now();
+    if (node.verify) {
+      const checks = node.taskId ? verificationLog(this.options.store, node.taskId) : [];
+      node.checks = checks;
+      if (result.status !== "failed" && checks.at(-1)?.status !== "passed")
+        result = { status: "failed", error: "Required checks have no passing evidence." };
+    }
     if (result.status === "failed") {
       node.error = clip(redact(result.error), 500);
       node.status = result.retryable && node.attempts <= node.retries ? "pending" : "failed";

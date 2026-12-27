@@ -86,6 +86,39 @@ told to check those files before relying on the earlier result.
 Without a project, attempts have separate temporary folders. Share findings in the
 results or select a Git project when a later step needs files.
 
+## Verify a step
+
+Select a Git project and enable **结果验收** when editing a node. The planner cannot
+choose checks. Set one or more conditions.
+
+- List up to 12 files relative to the selected folder. Each must be a regular,
+  non-linked file with a change from the task baseline. An unchanged file or
+  a file that was already edited in the owner's initial snapshot earns no credit.
+- Require a new local Git commit. The task's HEAD must descend from its initial
+  snapshot and contain a change in the selected project. Required files must
+  also have no outstanding changes relative to HEAD. This does not push a branch
+  or grant permission to commit.
+- Name one Node test such as `test/refund.test.mjs`. The fixed command uses
+  `node --test`, the TAP reporter and one worker. Each run needs a separate
+  approval. Only approve code you trust, including imports and uncommitted changes.
+  Review the copy before approving. A file change while approval is pending
+  invalidates the check. Empty, skipped or inconclusive suites cannot pass.
+
+Use forward slashes. Paths cannot point outside the project or into hidden folders.
+Tests use `.test` or `.spec` followed by a JS or TS extension supported by the runtime.
+With an independent test, the selected files and test must fit the 8 MiB per-file
+integrity check. No raw test output is copied into the retry message.
+
+Select zero, one or two automatic corrections. When a required change is missing
+or an approved test fails, the same session can receive a bounded correction prompt.
+The existing tool approvals and estimated budgets apply. Refused steps, missing
+evidence, cancellation and the 60-second test timeout stop correction. A missing
+commit alone requires owner review. Direct-owner accounts have no automatic correction.
+
+Inspect the results under **节点详情** or **执行追踪**. A failed check holds downstream
+nodes. The final turn can still leave uncommitted edits in the project. Checks apply
+to the task copy. If you resolve a conflict by keeping other files, verify them again.
+
 ## Recover or change a run
 
 | Control | Effect |

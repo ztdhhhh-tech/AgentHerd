@@ -10,7 +10,8 @@ Applied ADRs: [0015](../adr/0015-acp-is-the-only-runtime-protocol.md),
 [0142](../adr/0142-manage-the-acp-process-tree.md),
 [0143](../adr/0143-trace-task-execution.md),
 [0145](../adr/0145-schedule-owner-reviewed-workflows.md),
-[0146](../adr/0146-route-managed-task-models.md).
+[0146](../adr/0146-route-managed-task-models.md),
+[0147](../adr/0147-verify-workflow-results.md).
 
 AgentHerd reaches agents in two ways, from one rule set. Only the ACP runtime is built; rule export
 is put off ([§2](#2-rule-export)):
@@ -493,6 +494,14 @@ request rework on a completed step. Reset its results and those of every direct
 and indirect dependent, including their gate decisions. Preserve unrelated branches,
 the original graph and attempt counts. A paused run stays paused. A restart also
 clears any permission to start a gated step that has not yet launched.
+
+For a Git workflow the owner may set [acceptance checks](../workflows.md#verify-a-step).
+All required checks must pass before a successful task result releases dependencies.
+Each check has a verification span and a structured receipt under
+`task.verification.v1.<taskId>` in the local state store. The receipt records the
+turn ID, file outcomes, optional task commit, optional test counts and exit status.
+At most two corrective turns can follow a failing check. Each reuses the session
+without increasing permissions. A workflow retry starts a distinct task.
 
 ### Session states
 

@@ -243,7 +243,7 @@ export class Inbox {
     target: Answerable,
     reason: string,
     taskLabel?: string,
-    approval: boolean | "separate-card" = false,
+    approval: boolean | "separate-card" | "owner-check" = false,
     detail?: string,
   ): Promise<void> {
     const queue = this.queues.get(item.sessionId) ?? [];
@@ -253,8 +253,8 @@ export class Inbox {
       item,
       target,
       reason,
-      channelApproval: approval !== false,
-      separateCard: approval === "separate-card",
+      channelApproval: approval === true || approval === "separate-card",
+      separateCard: approval === "separate-card" || approval === "owner-check",
       timers: [],
       closing: false,
     };

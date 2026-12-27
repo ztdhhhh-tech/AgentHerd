@@ -315,9 +315,20 @@ function checkFacts(check: ResultCheck): string {
       `- ${a.by === "owner" ? "the owner" : "you"}: ${cutInput(a.text, ASKED_TEXT_MAX, "task_read shows more").replace(/\n/g, "\n  ")}`,
   );
   const cut = check.ranCut === 0 ? "" : ` (${check.ranCut} earlier ones left out)`;
-  const ran = check.ran.map((r) => `- [${r.status ?? "no status"}] ${r.what}`).join("\n");
+  const ran = check.ran
+    .map(
+      (r) =>
+        `- [${r.status ?? "no status"}${r.reportedExitCode === undefined ? "" : `, agent-reported exit ${r.reportedExitCode}`}] ${r.what}`,
+    )
+    .join("\n");
+  const work = check.workspace;
   return [
     `What this task was asked, oldest first:\n${asked.join("\n")}`,
+    ...(work
+      ? [
+          `The host copied back ${work.applied} file(s) and observed ${work.conflicts} conflict(s) this turn. ${work.commit ? `The task copy contains commit ${work.commit}.` : "No task commit verified."} A commit in the task copy does not prove a push. Treat unresolved conflicts as incomplete. A zero count can mean the work was already present.`,
+        ]
+      : []),
     ran === ""
       ? "The agent reported no steps it ran."
       : `What it ran, as its agent reported it${cut}. "completed" means the step ended, not that it went well:\n${quoteAgent(ran)}`,

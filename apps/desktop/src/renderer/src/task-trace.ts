@@ -17,6 +17,7 @@ export const phases: Record<TaskSpan["kind"], string> = {
   approval: "权限审批",
   sync: "同步工作区",
   report: "生成与发送汇报",
+  verification: "独立验收",
   disconnect: "连接断开",
 };
 export const outcomes: Record<TaskSpan["status"], string> = {

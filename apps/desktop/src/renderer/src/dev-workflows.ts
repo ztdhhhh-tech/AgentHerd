@@ -144,6 +144,29 @@ export function devWorkflows(
       return false;
     n.status = "succeeded";
     n.output = "预览节点已完成。";
+    if (n.verify)
+      n.checks = [
+        {
+          turnId: "preview",
+          at: new Date().toISOString(),
+          round: 1,
+          status: "passed",
+          correcting: false,
+          files: n.verify.files.map((path) => ({ path, status: "passed" })),
+          ...(n.verify.commit ? { commit: "preview" } : {}),
+          ...(n.verify.test
+            ? {
+                test: {
+                  path: n.verify.test,
+                  status: "passed" as const,
+                  passed: 1,
+                  failed: 0,
+                  exitCode: 0,
+                },
+              }
+            : {}),
+        },
+      ];
     n.endedAt = new Date().toISOString();
     return true;
   };
@@ -183,6 +206,7 @@ export function devWorkflows(
             delete step.approved;
             delete step.taskId;
             delete step.output;
+            delete step.checks;
             delete step.conflicts;
             delete step.conflictCount;
             delete step.startedAt;
@@ -200,6 +224,7 @@ export function devWorkflows(
           n.approved = true;
         }
         if (action.type === "retry") {
+          delete n.checks;
           if (action.prompt) n.prompt = action.prompt;
           n.status = "pending";
           delete n.error;

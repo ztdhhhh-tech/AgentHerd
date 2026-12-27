@@ -136,6 +136,8 @@ export function sessionUsage(value: unknown): SessionUsage | undefined {
 }
 
 export interface SessionUpdateEvent {
+  /** Numeric command status reported by the agent. This is not a host-observed exit. */
+  reportedExitCode?: number;
   sessionId: string;
   type: "message" | "tool_call" | "tool_call_update" | "plan" | "mode" | "usage" | "other";
   usage?: SessionUsage;
@@ -326,6 +328,21 @@ export interface AgentConnection {
   close(): Promise<void>;
 }
 
+export function reportedExitCode(output: unknown): number | undefined {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return;
+  const codes = ["exitCode", "exit_code"]
+    .filter((k) => Object.hasOwn(output, k))
+    .map((k) => (output as Record<string, unknown>)[k]);
+  const code = codes[0];
+  return typeof code === "number" &&
+    Number.isSafeInteger(code) &&
+    code >= 0 &&
+    code <= 0xffffffff &&
+    codes.every((c) => c === code)
+    ? code
+    : undefined;
+}
+
 function toUpdateEvent(n: SessionNotification, tracker: ToolCallTracker): SessionUpdateEvent {
   const u = n.update;
   switch (u.sessionUpdate) {
@@ -344,6 +361,13 @@ function toUpdateEvent(n: SessionNotification, tracker: ToolCallTracker): Sessio
         toolCall: toToolCallInfo(tracker.merge(n.sessionId, u)),
       };
       if (u.status !== undefined && u.status !== null) event.status = u.status;
+      const code = reportedExitCode(u.rawOutput);
+      if (
+        code !== undefined &&
+        event.toolCall?.kind === "execute" &&
+        (event.status === "completed" || event.status === "failed")
+      )
+        event.reportedExitCode = code;
       return event;
     }
     case "plan":

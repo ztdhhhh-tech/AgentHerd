@@ -40,6 +40,7 @@ Click the pet in the corner of your screen to tell the Herder what you want. The
 - **Route task models.** In 模型 → 路由设置, [compare eligible models](docs/spec/03-agents.md#managed-model-routing) and set estimated token and cost limits for managed tasks.
 - **The Herder keeps watch.** It picks the agent and model, follows progress, notices a stuck task, and tells you each result in its own words.
 - **Coordinate agents.** Open 任务 → 多 Agent 协作 to [plan a workflow](docs/workflows.md). Review the dependencies, run independent steps in parallel and inspect the results before releasing a gated step.
+- **Verify a result.** Set [acceptance checks](docs/workflows.md#verify-a-step) for a Git workflow step. Check changed files and a local commit, approve a Node test, and let the agent correct missing work up to twice.
 - **Tasks keep going.** Each task works on a copy of your project and is kept after it ends, so you can pick it up days later.
 - **Away from your desk?** You can bind a Feishu or Lark bot in Settings, even while tasks run. Send work from your phone and receive new messages, reports and approval cards there. Earlier messages and cards stay on your computer.
 - **See what happened.** Read the conversation, the Herder's reasons for each step and the usage of its model requests.

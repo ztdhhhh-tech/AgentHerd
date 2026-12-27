@@ -329,6 +329,11 @@ export {
   TRANSCRIPT_MAX_ENTRIES,
 } from "./store.ts";
 export type { TaskSpan, TraceKind, TraceReason, TraceStatus, TraceTool } from "./task-trace.ts";
+export {
+  type VerificationRecord,
+  type VerificationSpec,
+  verificationLog,
+} from "./task-verification.ts";
 export type { StageInput, Task } from "./tasks.ts";
 export { projectName, sortForBoard, stageOf, TITLE_MAX_CHARS, taskTitle } from "./tasks.ts";
 export { CORE_TEXTS, type CoreTexts, coreTexts } from "./texts.ts";

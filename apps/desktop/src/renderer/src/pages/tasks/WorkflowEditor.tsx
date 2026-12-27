@@ -24,6 +24,7 @@ import {
   workflowError,
 } from "../../workflows";
 import { WorkflowGraph } from "./WorkflowGraph";
+import { Criteria, VerificationEditor } from "./WorkflowVerification";
 
 const panel = "min-h-0 overflow-y-auto rounded-card border border-line bg-surface";
 const textBox = "ah-input resize-none py-2! leading-relaxed!";
@@ -40,12 +41,14 @@ function choice(on: boolean) {
 }
 
 function NodeEditor({
+  git,
   node,
   nodes,
   names,
   update,
   remove,
 }: {
+  git: boolean;
   node: WorkflowNode;
   nodes: WorkflowNode[];
   names: Map<string, string>;
@@ -181,6 +184,7 @@ function NodeEditor({
           </select>
         </label>
       </div>
+      <VerificationEditor node={node} update={update} git={git} />
     </div>
   );
 }
@@ -239,6 +243,7 @@ function Review({
           <p className="selectable whitespace-pre-wrap break-words text-ink-2 text-sm leading-relaxed">
             {node.prompt}
           </p>
+          {node.verify && <Criteria rule={node.verify} />}
         </article>
       ))}
     </div>
@@ -480,6 +485,7 @@ export function WorkflowEditor({
           </aside>
           {node ? (
             <NodeEditor
+              git={!!plan.project}
               key={node.id}
               node={node}
               nodes={nodes}

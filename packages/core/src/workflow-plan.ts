@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { isInside } from "@agentherd/rules";
 import { dataHomes } from "./data-homes.ts";
 import { requiresOwnerRequest } from "./owner-request.ts";
+import { verificationSpec } from "./task-verification.ts";
 import type { WorkflowDraft, WorkflowNode, WorkflowPlan } from "./workflow-types.ts";
 
 type Redactor = (value: string) => string;
@@ -107,7 +108,17 @@ export function validateWorkflowDraft(
 }
 
 function node(input: unknown, profiles: readonly string[], redact: Redactor): WorkflowNode {
-  fields(input, ["id", "title", "profileId", "model", "prompt", "needs", "approval", "retries"]);
+  fields(input, [
+    "id",
+    "title",
+    "profileId",
+    "model",
+    "prompt",
+    "needs",
+    "approval",
+    "retries",
+    "verify",
+  ]);
   const error = "Invalid workflow node";
   const id = text(input.id, 40, redact, error);
   ensure(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id), error);
@@ -130,9 +141,13 @@ function node(input: unknown, profiles: readonly string[], redact: Redactor): Wo
       Array.from(needs).every((ref) => typeof ref === "string" && ref !== id),
     "Invalid workflow dependencies",
   );
+  const verify = input.verify === undefined ? undefined : verificationSpec(input.verify, redact);
   if (requiresOwnerRequest(profileId)) {
     // These accounts need an exact, one-use owner prompt. Never append handoffs or retry.
-    ensure(!needs.length && retries === 0, "Workflow agent needs a direct owner request");
+    ensure(
+      !needs.length && retries === 0 && !verify?.corrections,
+      "Workflow agent needs a direct owner request",
+    );
   }
   const model = input.model === undefined ? undefined : text(input.model, 200, redact, error);
   ensure(!/[\r\n]/.test(title) && !(model && /[\r\n]/.test(model)), error);
@@ -144,6 +159,7 @@ function node(input: unknown, profiles: readonly string[], redact: Redactor): Wo
     needs: [...needs],
     approval,
     retries,
+    ...(verify ? { verify } : {}),
     ...(model !== undefined ? { model } : {}),
   };
 }
@@ -160,6 +176,10 @@ export function validateWorkflowPlan(
     "Invalid workflow plan",
   );
   const nodes = Array.from(input.nodes, (raw: unknown) => node(raw, profiles, redact));
+  ensure(
+    header.project !== undefined || !nodes.some((n) => n.verify),
+    "Verification needs a Git project",
+  );
   const graph = new Map(nodes.map((n) => [n.id, n.needs]));
   ensure(graph.size === nodes.length, "Invalid workflow node");
   const complete = new Set<string>();
