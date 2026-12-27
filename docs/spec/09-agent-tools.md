@@ -12,7 +12,8 @@ Applied ADRs: [0019](../adr/0019-relay-verbatim-board-and-reports.md),
 [0114](../adr/0114-the-owner-sets-each-connection-action.md),
 [0123](../adr/0123-mijia-uses-an-external-read-only-worker.md),
 [0124](../adr/0124-mijia-writes-require-exact-owner-confirmation.md),
-[0127](../adr/0127-the-app-is-agentherds-own-channel.md).
+[0127](../adr/0127-the-app-is-agentherds-own-channel.md),
+[0148](../adr/0148-local-tool-discovery.md).
 
 AgentHerd gives every task one MCP server, `agentherd`. Through it the agent reports progress
 (`herd_report`) and uses any tool of any source the owner has turned on, found through one
@@ -80,7 +81,35 @@ the owner turns on adds nothing to a session's `tools/list` and nothing to a pro
 | `tool_show(name, path?)` | One tool: its description, schema and the source's notes on using it. A skill's `SKILL.md`, or one file it names under `references/`, with the file's SHA-256; a changed file is refused with a tool error instead of half-followed |
 | `tool_call(name, args)` | Runs the tool through the approval pipeline of §3 and answers its result, cut at 20,000 characters (a skill at 30,000) |
 
-The three cost nothing to call and never ask the owner.
+Searching and inspecting tools require no approval. Calling a tool always follows §3.
+
+The [tool directory](../tool-discovery.md) refreshes enabled connections concurrently
+with a five-second discovery deadline per source. An enabled plugin can start its MCP
+server on discovery. A refresh reads the server's current tool list. Unknown or timed
+out sources cannot lend permissions to another source with the same name.
+Tool names, redacted descriptions and schemas belong to one source snapshot.
+An exact name takes priority. Other searches use term coverage, inverse document
+frequency and the local BGE model when already available. The index holds at most
+2,048 capability vectors and never downloads a model. A 1.5-second retrieval budget
+leaves keyword search available on timeout. A ranked hybrid answer returns up to eight
+candidates. A keyword search returns up to 40. A caller can always request a named
+tool. Only the owner's directory shows disabled entries.
+
+The owner's **停用** choice blocks the same name in the Herder, task gateway and
+batches. A change invalidates pending bindings. Before preflight, the gateway checks
+arguments against each published input schema without coercion. When a Composio
+session publishes only its batch tool, the gateway validates the wrapper schema,
+requires object arguments for each child, and still checks the permissions of each
+slug. One invalid child stops the whole batch. The Herder checks current hints and
+owner choices on each direct read.
+
+**只读缓存 15 秒** is off by default. Within a live owner's first delegated task prompt,
+up to 64 ordinary text results of at most 16,384 characters each may be reused after
+fresh authorization. The key includes a source binding and the exact serialized arguments.
+Errors, preflight tools, batches, reserved office or device operations, redacted values
+and unknown permissions cannot be cached. A write or connection refresh clears the cache.
+The host stores only the owner's tool modes. The directory shows in-memory counts of
+attempts, failures, reuse and invalid arguments since startup.
 
 **Read-only is the door to the Herder.** A tool is read-only when `isReadOnly`
 (`packages/core/src/tool-catalog.ts`) holds: `readOnly === true` and `create`, `update` and

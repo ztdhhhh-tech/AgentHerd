@@ -152,3 +152,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0145](0145-schedule-owner-reviewed-workflows.md) | Schedule owner-reviewed workflows as dependent ACP tasks with local checkpoints | Proposed |
 | [0146](0146-route-managed-task-models.md) | Route managed task models within an estimated budget | Proposed |
 | [0147](0147-verify-workflow-results.md) | Check workflow deliverables in the task copy and bound corrections by owner policy | Proposed |
+| [0148](0148-local-tool-discovery.md) | Discover tool capabilities locally and validate each dispatch | Proposed |

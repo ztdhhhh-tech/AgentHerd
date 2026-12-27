@@ -603,8 +603,11 @@ export class PluginStore {
     const ids = this.enabledIds();
     if (ids.length === 0) return undefined;
     return {
-      list: async () =>
-        [...(await this.named(ids)).entries()].map(([name, n]) => toolFor(name, n.tool)),
+      list: async (refresh) => {
+        if (refresh) await Promise.all(ids.map((id) => this.check(id)));
+        return [...(await this.named(ids)).entries()].map(([name, n]) => toolFor(name, n.tool));
+      },
+      degraded: () => ids.some((id) => this.runs.get(id)?.problem !== undefined),
       describe: async (slugs) => {
         const all = await this.named(ids);
         const out = new Map<string, AppToolInfo>();
@@ -626,7 +629,12 @@ export class PluginStore {
         }
         return out;
       },
-      call: (name, args) => this.callTool(name, args, ids),
+      call: (name, args) =>
+        this.callTool(
+          name,
+          args,
+          ids.filter((id) => this.enabledIds().includes(id)),
+        ),
     };
   }
 

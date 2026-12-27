@@ -139,17 +139,19 @@ export function catalogTools(host: HerderHost) {
       name: "tool_search",
       label: "Find a tool",
       description:
-        "Finds the tools the owner's connected apps bring: one line each, nothing else. With no words it shows what is connected now. Read-only tools you can use yourself with tool_call; anything that changes something is a task's job. A tool you expect but cannot find belongs to a connection that is off; connection_open turns one on when the owner agrees.",
+        "Finds tools by name or intent across connected apps, one line each. With no words it shows what is connected now. Read-only tools you can use yourself with tool_call; anything that changes something is a task's job. A tool you expect but cannot find belongs to a connection that is off; connection_open turns one on when the owner agrees.",
       parameters: searchSchema(),
       execute: async (_id: string, args: Static<ReturnType<typeof searchSchema>>) => {
         const c = catalog();
         if (c === undefined) return failed("no tools are available right now.");
         const query = args.query ?? "";
-        const found = await c.search(query, args.toolkit);
-        const rows = found.rows.filter((r) => herderMay(host, r.toolkit, r.name, "tool"));
-        // Rows this Herder may not see are not "more results"; a truncated answer still says so.
-        const total = Math.max(rows.length, found.total - (found.rows.length - rows.length));
-        const lines = await c.openSources();
+        const overview = !query.trim() && !args.toolkit;
+        const { rows, total } = overview
+          ? { rows: [], total: 0 }
+          : await c.search(query, args.toolkit, (r) => herderMay(host, r.toolkit, r.name, "tool"));
+        const lines = overview
+          ? await c.openSources((s) => herderMay(host, s.toolkit, s.name, "skill"))
+          : [];
         return ok(
           searchAnswer(
             query,
@@ -180,9 +182,11 @@ export function catalogTools(host: HerderHost) {
           const file = await c.readSkill(args.name, args.path);
           return typeof file === "string" ? failed(file) : ok(fileText(file));
         }
-        const shown = await c.show(args.name);
+        const shown = await c.show(args.name, true);
         if (shown === undefined)
           return failed(`no tool or skill named ${args.name}; tool_search finds one.`);
+        if (!herderMay(host, shown.toolkit, shown.name, "tool"))
+          return failed("This plugin is for tasks only.");
         return ok(showAnswer(shown));
       },
     },
@@ -195,7 +199,7 @@ export function catalogTools(host: HerderHost) {
       execute: async (_id: string, args: Static<ReturnType<typeof callSchema>>) => {
         const c = catalog();
         if (c === undefined) return failed("no tools are available right now.");
-        const shown = await c.show(args.name);
+        const shown = await c.show(args.name, true);
         if (shown !== undefined && !herderMay(host, shown.toolkit, shown.name, "tool")) {
           return failed(
             `the owner did not let you use the plugin ${shown.toolkit}; its tools are for tasks. connection_open does not change that.`,
@@ -215,9 +219,21 @@ export function catalogTools(host: HerderHost) {
           );
         }
         try {
-          return ok(resultText(await c.call(args.name, args.args ?? {})));
+          return ok(
+            c.safe(
+              resultText(
+                await c.call(
+                  args.name,
+                  args.args === undefined ? {} : args.args,
+                  (info) =>
+                    herderMay(host, info.toolkit, args.name, "tool") &&
+                    ownerLetsRead(host, args.name),
+                ),
+              ),
+            ),
+          );
         } catch (error) {
-          return failed(`the tool failed: ${(error as Error).message}`);
+          return failed(c.safe(`the tool failed: ${(error as Error).message}`));
         }
       },
     },

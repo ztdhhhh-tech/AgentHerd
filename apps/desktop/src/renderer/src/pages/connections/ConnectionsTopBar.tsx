@@ -1,7 +1,7 @@
 // Slim 52px sticky top bar for 应用连接: switches cleanly between 我的连接 and 发现与扩展,
 // with a single contextual primary/secondary action on the right.
 
-import { Link2, Plus } from "lucide-react";
+import { Link2, Plus, Wrench } from "lucide-react";
 import { Button } from "../../components/ui";
 import type { ConnectionsMode } from "../../connections";
 
@@ -11,12 +11,14 @@ export function ConnectionsTopBar({
   mineCount,
   attentionCount,
   onAddLink,
+  onTools,
 }: {
   mode: ConnectionsMode;
   onMode: (mode: ConnectionsMode) => void;
   mineCount: number;
   attentionCount: number;
   onAddLink: () => void;
+  onTools: () => void;
 }) {
   return (
     <header className="app-drag flex h-[52px] shrink-0 items-center justify-between gap-3 border-line border-b bg-canvas px-5">
@@ -53,6 +55,10 @@ export function ConnectionsTopBar({
       </div>
 
       <div className="app-no-drag flex shrink-0 items-center gap-2">
+        <Button size="sm" onClick={onTools} aria-label="工具目录">
+          <Wrench size={13} />
+          <span className="hidden lg:inline">工具目录</span>
+        </Button>
         {mode === "mine" ? (
           <Button variant="primary" size="sm" onClick={() => onMode("discover")}>
             <Plus size={13} />

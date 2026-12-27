@@ -1406,6 +1406,27 @@ describe("Host", () => {
     expect(internals.herdProfiles().map((p) => p.id)).toEqual(["pi"]);
   });
 
+  it("keeps the owner's tool controls visible across refreshes and rejects unsafe caching", async () => {
+    const { host } = makeHost(false);
+    await host.start();
+    host.setFeed("github-trending", true);
+    const name = "GITHUB_TRENDING";
+    expect((await host.toolDirectory(name, true)).rows[0]).toMatchObject({
+      name,
+      mode: "standard",
+      cacheable: true,
+    });
+    await host.setToolMode(name, "cache");
+    expect((await host.toolDirectory(name)).rows[0]?.mode).toBe("cache");
+    await host.setToolMode(name, "off");
+    expect((await host.toolDirectory(name, true)).rows[0]?.mode).toBe("off");
+    await expect(host.setToolMode("DOCS_CHECK", "cache")).rejects.toThrow();
+    await expect(host.setToolMode("missing", "off")).rejects.toThrow();
+    await host.setToolMode(name, "standard");
+    host.setFeed("github-trending", false);
+    expect((await host.toolDirectory()).rows.some((row) => row.name === name)).toBe(false);
+  });
+
   it("previews only compatible managed models with the saved prices and tier order", async () => {
     const { host } = makeHost(false, ["pi"]);
     await host.start();

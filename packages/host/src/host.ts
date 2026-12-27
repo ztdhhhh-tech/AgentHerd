@@ -9,10 +9,12 @@ import {
   type CatalogSource,
   chooseModel,
   DIGEST_HOUR,
+  DIRECT_META,
   emptyModelSettings,
   FEED_SOURCES,
   type GhRun,
   Herd,
+  HIDDEN_META,
   isSubscription,
   type JsonRpcMessage,
   MAILBOX_EVERY_DEFAULT,
@@ -26,6 +28,7 @@ import {
   type ModelRole,
   type ModelService,
   type ModelSettings,
+  MULTI_EXECUTE,
   modelFor,
   modelKeyAccount,
   profileField,
@@ -36,12 +39,15 @@ import {
   type RoutingView,
   rankRoutes,
   readActionChoices,
+  readToolModes,
   removeService,
   runGh,
   type SecretStore,
   Store,
   type TaskTold,
   ToolCatalog,
+  type ToolDirectory,
+  type ToolMode,
   TRANSCRIPT_MAX_ENTRIES,
   UnknownTokenError,
   validateWorkflowDraft,
@@ -49,6 +55,7 @@ import {
   validateWorkflowProject,
   verificationLog,
   writeActionChoice,
+  writeToolMode,
 } from "@agentherd/core";
 import { Devices } from "@agentherd/devices";
 import {
@@ -471,7 +478,10 @@ export class Host implements HostApi {
       home: opts.home,
       secrets: opts.secrets,
       config: () => this.config(),
-      save: (change) => writeConfig(this.opts.home, change(this.config())),
+      save: (change) => {
+        writeConfig(this.opts.home, change(this.config()));
+        this.toolCatalog?.invalidate();
+      },
       changed: () => this.emit({ topic: "plugins", data: this.plugins() }),
       env: () => this.toolEnv(),
       ...(opts.fetch === undefined ? {} : { fetchFn: opts.fetch }),
@@ -500,7 +510,7 @@ export class Host implements HostApi {
       opts.mijiaRuntime ??
         mijiaRuntime(opts.env?.AGENTHERD_MIJIA_PYTHON ?? process.env.AGENTHERD_MIJIA_PYTHON),
       () => {
-        this.toolCatalog = undefined;
+        this.toolCatalog?.invalidate();
         this.mijiaControl.revoke();
       },
     );
@@ -590,6 +600,7 @@ export class Host implements HostApi {
     const store = this.herd?.store;
     if (store === undefined) throw new Error("AgentHerd has not started yet");
     writeActionChoice(store, key, choice);
+    this.toolCatalog?.invalidate();
     this.log(`[connections] ${key} → ${choice ?? "standard"}`);
   }
 
@@ -621,6 +632,7 @@ export class Host implements HostApi {
     if (on) off.delete(source);
     else off.add(source);
     writeConfig(this.opts.home, { ...this.config(), feedsOff: [...off] });
+    this.toolCatalog?.invalidate();
     return this.feeds();
   }
 
@@ -783,6 +795,7 @@ export class Host implements HostApi {
       {
         connection: "插件",
         tools: () => this.pluginList.tools(),
+        herderTools: () => new Set(this.pluginList.herderList().tools.map((t) => t.name)),
         skills: () =>
           this.pluginList.skills().map((s) => ({
             name: s.name,
@@ -808,7 +821,13 @@ export class Host implements HostApi {
               tools: () => dingtalkTools(this.dingTalkAccount as DingTalkAccount),
             },
           ]),
-      { connection: "Composio", tools: () => this.appList.appTools() },
+      {
+        connection: "Composio",
+        tools: () => this.appList.appTools(),
+        batch: true,
+        reservedNames: [MULTI_EXECUTE, ...HIDDEN_META, ...DIRECT_META],
+        hidden: new Set([...HIDDEN_META, ...DIRECT_META]),
+      },
       { tools: () => this.docList.tools() },
     ];
   }
@@ -817,8 +836,29 @@ export class Host implements HostApi {
   private catalog(): ToolCatalog {
     this.toolCatalog ??= new ToolCatalog(this.catalogSources(), {
       notes: () => this.toolNotes(),
+      embedder: new LocalEmbedder(this.opts.home, undefined, { localOnly: true }),
+      clean: (text) => this.herd?.store.memory.redact(text) ?? redact(text),
+      modes: () => {
+        if (!this.herd) throw new Error("AgentHerd has not started yet");
+        return readToolModes(this.herd.store);
+      },
     });
     return this.toolCatalog;
+  }
+
+  toolDirectory(query = "", refresh = false): Promise<ToolDirectory> {
+    return this.catalog().directory(query.slice(0, 512), refresh === true);
+  }
+
+  async setToolMode(name: string, mode: ToolMode): Promise<void> {
+    const store = this.herd?.store;
+    if (!store) throw new Error("AgentHerd has not started yet");
+    const catalog = this.catalog();
+    const row = (await catalog.directory(name)).rows.find((tool) => tool.name === name);
+    if (!row || (mode === "cache" && !row.cacheable))
+      throw new Error("Tool unavailable for this setting");
+    writeToolMode(store, name, mode);
+    catalog.invalidate();
   }
 
   /**
@@ -951,6 +991,7 @@ export class Host implements HostApi {
   }
 
   disconnectWecom(): Promise<WecomView> {
+    this.toolCatalog?.invalidate();
     return this.wecomApps.disconnect();
   }
 
@@ -973,6 +1014,7 @@ export class Host implements HostApi {
   }
 
   disconnectDingTalk(): Promise<DingTalkView> {
+    this.toolCatalog?.invalidate();
     return this.dingTalkView(this.dingTalkAccount?.disconnect());
   }
 
@@ -986,7 +1028,7 @@ export class Host implements HostApi {
 
   async pollMijiaLogin(): Promise<MijiaView> {
     const view = await this.mijiaAccount.poll();
-    if (view.state === "connected") this.toolCatalog = undefined;
+    if (view.state === "connected") this.toolCatalog?.invalidate();
     return view;
   }
 
@@ -1177,6 +1219,8 @@ export class Host implements HostApi {
   }
 
   private emit(event: HostEvent): void {
+    if (["apps", "socials", "westock", "danjuan"].includes(event.topic))
+      this.toolCatalog?.invalidate();
     for (const listener of this.listeners) {
       try {
         listener(event);
@@ -1276,6 +1320,7 @@ export class Host implements HostApi {
     if (!this.stopped) await this.herdStarting;
     this.petChannel = undefined;
     const herd = this.herd;
+    this.toolCatalog?.invalidate();
     this.herd = undefined;
     this.connected = false;
     const worker = this.memoryWorker;

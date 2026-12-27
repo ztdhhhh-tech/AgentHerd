@@ -11,13 +11,14 @@
     "test": "vitest run --root ../.. packages/core"
   },
   "dependencies": {
+    "@agentherd/acp-client": "workspace:*",
     "@agentherd/protocol": "workspace:*",
     "@agentherd/rules": "workspace:*",
-    "@agentherd/acp-client": "workspace:*"
+    "@earendil-works/pi-schema": "1.5.0"
   },
   "devDependencies": {
-    "@agentherd/mock-agent": "workspace:*",
     "@agentherd/channel-fake": "workspace:*",
-    "@agentherd/channel-feishu": "workspace:*"
+    "@agentherd/channel-feishu": "workspace:*",
+    "@agentherd/mock-agent": "workspace:*"
   }
 }

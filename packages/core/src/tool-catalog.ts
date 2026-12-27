@@ -9,12 +9,30 @@ import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AppHints } from "@agentherd/protocol";
-import type { AppToolInfo, AppTools, McpTool } from "./mcp-gateway.ts";
+import { redact } from "@agentherd/rules";
+import {
+  type CatalogHealth,
+  checkArguments,
+  ToolActivity,
+  type ToolDirectory,
+  type ToolMode,
+  type ToolModes,
+  toolMode,
+  validToolName,
+} from "./catalog-policy.ts";
+import type { AppToolInfo, AppTools } from "./mcp-gateway.ts";
+import type { Embedder } from "./memory-store.ts";
+import { deadline, ToolRetrieval } from "./tool-retrieval.ts";
 
 /** One source's tools, as the catalog reads them, and how to name it to the owner. */
 export interface CatalogSource {
   /** What the owner calls it (`小红书`); absent for a source with no on/off switch. */
   connection?: string;
+  /** Only Composio runs a batch of its own tools. */
+  batch?: boolean;
+  hidden?: ReadonlySet<string>;
+  /** Restrict Herder discovery even if a plugin cannot describe a hidden tool. */
+  herderTools?(): ReadonlySet<string>;
   reservedNames?: readonly string[];
   /** The tools it publishes now; undefined when it is off. */
   tools?(): AppTools | undefined;
@@ -36,6 +54,11 @@ export interface CatalogEntry {
   name: string;
   /** The source that lists it, for `call`. */
   apps: AppTools;
+  source: CatalogSource;
+  description: string;
+  schema: unknown;
+  binding: string;
+  generation: number;
 }
 
 /** A tool as `tool_search` shows it. */
@@ -100,20 +123,40 @@ export function rowLine(row: CatalogRow): string {
   return `- ${row.name} (${row.toolkit}${may}): ${cut}`;
 }
 
+interface Snapshot {
+  at: number;
+  entries: CatalogEntry[];
+  byName: Map<string, CatalogEntry>;
+  sources: CatalogHealth[];
+}
+
 export class ToolCatalog {
   private readonly sources: readonly CatalogSource[];
   private readonly reserved = new Map<string, CatalogSource>();
   private readonly notes: () => readonly string[];
   private readonly now: () => number;
-  /** Listed tools, by source, and the tools of every source in order. */
-  private listed: { at: number; entries: CatalogEntry[]; tools: Map<string, McpTool> } | undefined;
-  /** Described tools, kept for a minute: titles and hints cost a request each. */
+  private readonly modes: () => ToolModes;
+  private readonly clean: (text: string) => string;
+  private readonly waitMs: number;
+  private readonly retrieval: ToolRetrieval;
+  readonly activity: ToolActivity;
+  private generation = 0;
+  private listed: Snapshot | undefined;
+  private pending: Promise<Snapshot> | undefined;
   private readonly described = new Map<string, { at: number; info: AppToolInfo | undefined }>();
   private readonly digests = new Map<string, string>();
 
   constructor(
     sources: readonly CatalogSource[],
-    opts: { notes?: () => readonly string[]; now?: () => number } = {},
+    opts: {
+      notes?: () => readonly string[];
+      now?: () => number;
+      modes?: () => ToolModes;
+      clean?: (text: string) => string;
+      embedder?: Embedder;
+      discoveryMs?: number;
+      retrievalMs?: number;
+    } = {},
   ) {
     this.sources = sources;
     for (const source of sources) {
@@ -121,70 +164,189 @@ export class ToolCatalog {
     }
     this.notes = opts.notes ?? (() => []);
     this.now = opts.now ?? Date.now;
+    this.clean = opts.clean ?? redact;
+    this.waitMs = opts.discoveryMs ?? 5000;
+    this.modes = opts.modes ?? (() => new Map());
+    this.retrieval = new ToolRetrieval(opts.embedder, opts.retrievalMs);
+    this.activity = new ToolActivity(this.now, this.clean);
   }
 
-  /** The sources' tools now, one entry per name; a name two sources share stays with the first. */
+  invalidate(): void {
+    this.generation++;
+    this.listed = undefined;
+    this.pending = undefined;
+    this.described.clear();
+    this.activity.invalidate();
+    this.retrieval.clear();
+  }
+
+  mode(name: string): ToolMode {
+    try {
+      return toolMode(this.modes(), name);
+    } catch {
+      return "off";
+    }
+  }
+
+  safe(text: string): string {
+    return this.clean(text);
+  }
+
   async entries(): Promise<CatalogEntry[]> {
-    return (await this.listing()).entries;
+    const list = await this.listing();
+    const modes = this.modes();
+    return list.entries.filter(
+      (entry) => toolMode(modes, entry.name) !== "off" && this.active(entry),
+    );
   }
 
-  private async listing(): Promise<{
-    entries: CatalogEntry[];
-    tools: Map<string, McpTool>;
-  }> {
-    const cached = this.listed;
-    if (cached !== undefined && this.now() - cached.at < 1_000) return cached;
-    const entries: CatalogEntry[] = [];
-    const tools = new Map<string, McpTool>();
-    for (const source of this.sources) {
+  private async discover(source: CatalogSource, refresh: boolean) {
+    const start = this.now();
+    const health: CatalogHealth = {
+      connection: source.connection ?? "always on",
+      state: "off",
+      count: 0,
+      elapsedMs: 0,
+    };
+    try {
       const apps = source.tools?.();
-      if (apps === undefined) continue;
-      let listed: McpTool[];
-      try {
-        listed = await apps.list();
-      } catch {
-        continue;
+      if (!apps) return { health };
+      const tools = await deadline(apps.list(refresh), this.waitMs);
+      if (!tools) {
+        health.state = "timeout";
+        return { health };
       }
-      for (const tool of listed) {
-        if ((this.reserved.get(tool.name) ?? source) !== source) continue;
-        if (tools.has(tool.name)) continue;
-        tools.set(tool.name, tool);
-        entries.push({ name: tool.name, apps });
+      if (!Array.isArray(tools)) throw new Error("Invalid list");
+      health.state = apps.degraded?.() ? "partial" : "ready";
+      return { apps, tools, health };
+    } catch {
+      health.state = "failed";
+      return { health };
+    } finally {
+      health.elapsedMs = Math.max(0, this.now() - start);
+    }
+  }
+
+  private async collect(refresh: boolean, generation: number): Promise<Snapshot> {
+    const all = await Promise.all(this.sources.map((s) => this.discover(s, refresh)));
+    const byName = new Map<string, CatalogEntry>();
+    for (const [index, { apps, tools, health }] of all.entries()) {
+      const source = this.sources[index];
+      if (!source || !apps || !tools) continue;
+      for (const tool of tools) {
+        if (!validToolName(tool?.name) || this.clean(tool.name) !== tool.name) {
+          health.state = "partial";
+          continue;
+        }
+        if (
+          source.hidden?.has(tool.name) ||
+          (this.reserved.get(tool.name) ?? source) !== source ||
+          byName.has(tool.name)
+        )
+          continue;
+        try {
+          const description =
+            typeof tool.description === "string" ? this.clean(tool.description.slice(0, 4096)) : "";
+          const schema = structuredClone(tool.inputSchema);
+          const binding = sha256(JSON.stringify([index, tool.name, description, schema]));
+          byName.set(tool.name, {
+            name: tool.name,
+            apps,
+            source,
+            description,
+            schema,
+            binding,
+            generation,
+          });
+          health.count++;
+        } catch {
+          health.state = "partial";
+        }
       }
     }
-    const fresh = { at: this.now(), entries, tools };
+    if (generation !== this.generation) throw new Error("Connections changed. Search again.");
+    const live = new Set([...byName.values()].map((entry) => entry.binding));
+    for (const binding of this.described.keys())
+      if (!live.has(binding)) this.described.delete(binding);
+    const fresh = {
+      at: this.now(),
+      byName,
+      entries: [...byName.values()],
+      sources: all.map((row) => row.health),
+    };
+    if (this.listed?.entries.some((e) => !live.has(e.binding))) this.activity.invalidate();
     this.listed = fresh;
     return fresh;
   }
 
-  /** One entry by exact name. */
-  async entry(name: string): Promise<CatalogEntry | undefined> {
-    const { entries } = await this.listing();
-    return entries.find((e) => e.name === name);
+  private listing(refresh = false): Promise<Snapshot> {
+    if (refresh) this.invalidate();
+    const cached = this.listed;
+    if (cached && this.now() >= cached.at && this.now() - cached.at < 1000)
+      return Promise.resolve(cached);
+    if (this.pending) return this.pending;
+    const request = this.collect(refresh, this.generation).finally(() => {
+      if (this.pending === request) this.pending = undefined;
+    });
+    this.pending = request;
+    return request;
   }
 
-  private async info(entry: CatalogEntry): Promise<AppToolInfo | undefined> {
-    const cached = this.described.get(entry.name);
-    if (cached !== undefined && this.now() - cached.at < 60_000) return cached.info;
-    let info: AppToolInfo | undefined;
+  private active(entry: CatalogEntry): boolean {
     try {
-      info = (await entry.apps.describe([entry.name])).get(entry.name);
+      return (
+        this.generation === entry.generation &&
+        this.listed?.byName.get(entry.name)?.binding === entry.binding &&
+        entry.source.tools?.() !== undefined
+      );
     } catch {
-      info = undefined;
+      return false;
     }
-    this.described.set(entry.name, { at: this.now(), info });
-    return info;
+  }
+
+  current(entry: CatalogEntry): boolean {
+    return this.mode(entry.name) !== "off" && this.active(entry);
+  }
+
+  async entry(name: string): Promise<CatalogEntry | undefined> {
+    const entry = (await this.listing()).byName.get(name);
+    return entry && this.current(entry) ? entry : undefined;
+  }
+
+  validate(entry: CatalogEntry, args: unknown): void {
+    if (!this.current(entry)) throw new Error("The tool is no longer available.");
+    try {
+      checkArguments(entry.schema, args === undefined ? {} : args);
+    } catch (error) {
+      this.activity.reject(entry.name);
+      throw error;
+    }
+  }
+
+  private async info(entry: CatalogEntry, fresh = false): Promise<AppToolInfo | undefined> {
+    const cached = this.described.get(entry.binding);
+    if (!fresh && cached && this.now() >= cached.at && this.now() - cached.at < 60_000)
+      return cached.info;
+    try {
+      const info = (await deadline(entry.apps.describe([entry.name]), this.waitMs))?.get(
+        entry.name,
+      );
+      if (!info || !this.active(entry)) return;
+      const safe = { ...info, title: this.clean(info.title), toolkit: this.clean(info.toolkit) };
+      this.described.set(entry.binding, { at: this.now(), info: safe });
+      return safe;
+    } catch {
+      return;
+    }
   }
 
   private async row(entry: CatalogEntry): Promise<CatalogRow> {
-    const { tools } = await this.listing();
-    const tool = tools.get(entry.name);
     const info = await this.info(entry);
     return {
       name: entry.name,
       toolkit: info?.toolkit ?? toolkitOf(entry.name),
       title: info?.title ?? entry.name,
-      description: tool?.description ?? "",
+      description: entry.description,
       readOnly: isReadOnly(info?.hints),
       known: info?.hints !== undefined,
       source: info?.toolkit ?? toolkitOf(entry.name),
@@ -212,68 +374,120 @@ export class ToolCatalog {
     return out;
   }
 
-  /**
-   * `tool_search`: the entries whose name, toolkit or description contains every word of the
-   * query (a word may sit inside a longer one, so `mail` finds Gmail), up to {@link SEARCH_MAX}.
-   */
-  async search(query: string, toolkit?: string): Promise<{ rows: CatalogRow[]; total: number }> {
-    const { entries, tools } = await this.listing();
-    const wanted = words(query);
-    const matched: CatalogEntry[] = [];
-    for (const entry of entries) {
-      const tool = tools.get(entry.name);
-      if (wanted.length === 0) {
-        matched.push(entry);
-        continue;
-      }
-      const haystack =
-        `${entry.name} ${toolkitOf(entry.name)} ${tool?.description ?? ""}`.toLowerCase();
-      if (wanted.every((w) => haystack.includes(w))) matched.push(entry);
+  private async find(
+    query: string,
+    toolkit?: string,
+    visible?: (row: CatalogRow) => boolean,
+    owner = false,
+    refresh = false,
+  ) {
+    const snapshot = await this.listing(refresh);
+    const modes = this.modes();
+    const restricted = new Map<CatalogSource, ReadonlySet<string>>();
+    if (visible) {
+      for (const source of this.sources)
+        if (source.herderTools) restricted.set(source, source.herderTools());
     }
-    // A toolkit filter runs before the cut, or a query with a toolkit can come back empty while
-    // the first SEARCH_MAX matches all belong to other toolkits. What a tool's toolkit is comes
-    // from its source, so the rows are described in batches until SEARCH_MAX are kept.
-    const wantedToolkit = toolkit?.toLowerCase();
+    const entries = snapshot.entries.filter(
+      (e) =>
+        owner ||
+        (toolMode(modes, e.name) !== "off" && restricted.get(e.source)?.has(e.name) !== false),
+    );
+    const ranked = await this.retrieval.rank(
+      this.clean(query),
+      entries,
+      this.offSource(query) === undefined,
+    );
+    const matched = ranked.names.flatMap((name) => snapshot.byName.get(name) ?? []);
+    const wanted = toolkit?.toLowerCase();
     const kept: CatalogRow[] = [];
     let seen = 0;
-    while (kept.length < SEARCH_MAX && seen < matched.length) {
-      const take = Math.min(SEARCH_MAX, matched.length - seen);
-      const batch = await pool(
-        matched.slice(seen, seen + take).map((entry) => () => this.row(entry)),
+    const limit = owner || !query.trim() || ranked.strategy === "lexical" ? SEARCH_MAX : 8;
+    while (kept.length < limit && seen < matched.length) {
+      const batch = matched.slice(seen, seen + limit);
+      const rows = await pool(
+        batch.map((entry) => () => this.row(entry)),
         8,
       );
-      seen += take;
-      if (wantedToolkit === undefined) {
-        kept.push(...batch);
-        continue;
+      seen += batch.length;
+      for (const row of rows) {
+        if (wanted !== undefined && !row.toolkit.toLowerCase().includes(wanted)) continue;
+        if (!visible || visible(row)) kept.push(row);
       }
-      kept.push(...batch.filter((row) => row.toolkit.toLowerCase().includes(wantedToolkit)));
     }
-    // Without a toolkit the total is what the words matched, so a cut answer can say how many
-    // more there are. With one, only the rows looked at are known to be in it.
-    const total = wantedToolkit === undefined ? matched.length : kept.length;
-    return { rows: kept.slice(0, SEARCH_MAX), total: Math.max(kept.length, total) };
+    if (snapshot.entries[0] && snapshot.entries[0].generation !== this.generation)
+      throw new Error("Connections changed. Search again.");
+    const total = wanted !== undefined ? kept.length : kept.length + matched.length - seen;
+    return {
+      snapshot,
+      rows: kept.slice(0, limit),
+      total,
+      strategy: ranked.strategy,
+      indexed: ranked.indexed,
+    };
   }
 
-  /** The connections that are on, with how many tools each has; for an empty search. */
-  async openSources(): Promise<string[]> {
+  /** Filter before the cut, and describe only as many candidates as the answer needs. */
+  async search(
+    query: string,
+    toolkit?: string,
+    visible?: (row: CatalogRow) => boolean,
+  ): Promise<{ rows: CatalogRow[]; total: number }> {
+    const { rows, total } = await this.find(query, toolkit, visible);
+    return { rows, total };
+  }
+
+  cacheable(entry: CatalogEntry, readOnly: boolean): boolean {
+    return (
+      readOnly &&
+      entry.apps.preflight === undefined &&
+      !/^(DOCS_|COMPOSIO_|MIJIA_|WECOM_|DINGTALK_)/i.test(entry.name)
+    );
+  }
+
+  /** Only the desktop owner's directory includes blocked tools. */
+  async directory(query = "", refresh = false): Promise<ToolDirectory> {
+    const { snapshot, rows, total, strategy, indexed } = await this.find(
+      query,
+      undefined,
+      undefined,
+      true,
+      refresh,
+    );
+    const modes = this.modes();
+    return {
+      sources: snapshot.sources,
+      total,
+      strategy,
+      indexed,
+      rows: rows.map((row) => {
+        const entry = snapshot.byName.get(row.name);
+        return {
+          ...row,
+          ...this.activity.stats(row.name),
+          mode: toolMode(modes, row.name),
+          cacheable: !!entry && this.cacheable(entry, row.readOnly),
+        };
+      }),
+    };
+  }
+
+  /** The connections that are on, from the same snapshot as search. */
+  async openSources(skillAllowed?: (skill: CatalogSkill) => boolean): Promise<string[]> {
+    const { entries } = await this.listing();
+    const modes = this.modes();
     const lines: string[] = [];
     for (const source of this.sources) {
-      const apps = source.tools?.();
-      if (apps === undefined) continue;
-      let count = 0;
-      try {
-        count = (await apps.list()).filter(
-          (tool) => (this.reserved.get(tool.name) ?? source) === source,
-        ).length;
-      } catch {
-        continue;
-      }
+      const count = entries.filter(
+        (t) => t.source === source && toolMode(modes, t.name) !== "off",
+      ).length;
       if (count === 0) continue;
       const name = source.connection ?? "always on";
       lines.push(`- ${name}: ${count} ${count === 1 ? "tool" : "tools"}`);
     }
-    for (const skill of this.skills()) lines.push(`- skill: ${skill.name} (${skill.toolkit})`);
+    for (const skill of this.skills())
+      if (!skillAllowed || skillAllowed(skill))
+        lines.push(`- skill: ${skill.name} (${skill.toolkit})`);
     return lines;
   }
 
@@ -286,7 +500,11 @@ export class ToolCatalog {
     if (wanted.length === 0) return undefined;
     for (const source of this.sources) {
       if (source.connection === undefined) continue;
-      if (source.tools?.() !== undefined) continue;
+      try {
+        if (source.tools?.() !== undefined) continue;
+      } catch {
+        continue;
+      }
       const name = source.connection.toLowerCase();
       if (source.reservedNames?.includes(query)) return source.connection;
       if (wanted.some((w) => name.includes(w) || w.includes(name))) return source.connection;
@@ -295,18 +513,21 @@ export class ToolCatalog {
   }
 
   /** `tool_show` of a tool: what the source knows, its schema and the notes about it. */
-  async show(name: string): Promise<CatalogShown | undefined> {
+  async show(name: string, herder = false): Promise<CatalogShown | undefined> {
     const entry = await this.entry(name);
-    if (entry === undefined) return undefined;
+    if (entry === undefined || (herder && entry.source.herderTools?.().has(name) === false))
+      return undefined;
     const row = await this.row(entry);
-    const { tools } = await this.listing();
+    if (!this.current(entry)) return undefined;
     const note = this.noteAbout(name);
     const hints = (await this.info(entry))?.hints;
+    const raw = JSON.stringify(entry.schema);
+    if (!this.current(entry)) return;
     return {
       ...row,
-      schema: tools.get(name)?.inputSchema ?? {},
+      schema: raw && this.clean(raw) === raw ? entry.schema : { description: "Schema unavailable" },
       ...(hints === undefined ? {} : { hints }),
-      ...(note === undefined ? {} : { notes: note }),
+      ...(note === undefined ? {} : { notes: this.clean(note) }),
     };
   }
 
@@ -352,11 +573,19 @@ export class ToolCatalog {
     };
   }
 
-  /** Runs a tool; the source that listed it answers (docs/spec/09-agent-tools.md §3). */
-  async call(name: string, args: unknown): Promise<unknown> {
+  /** Direct Herder reads check the current provider's hints again at dispatch. */
+  async call(
+    name: string,
+    args: unknown,
+    authorize?: (info: AppToolInfo) => boolean,
+  ): Promise<unknown> {
     const entry = await this.entry(name);
     if (entry === undefined) throw new Error(`unknown tool ${name}`);
-    return entry.apps.call(name, args);
+    this.validate(entry, args);
+    const info = await this.info(entry, true);
+    if (!info || !isReadOnly(info.hints) || !this.current(entry) || (authorize && !authorize(info)))
+      throw new Error("This tool is unavailable for a direct read.");
+    return this.activity.record([name], () => entry.apps.call(name, args));
   }
 }
 
@@ -400,7 +629,7 @@ export const TOOL_CALL = "tool_call";
 export const TOOL_SEARCH_TOOL = {
   name: TOOL_SEARCH,
   description:
-    "Find a tool by words in its name or description; up to 40 lines of name, toolkit, whether " +
+    "Find a tool by name or intent using local search. Up to 40 lines of name, toolkit, whether " +
     "it is read-only, and one line. Call it before saying you cannot do something. A query that " +
     "names a service that is off says so, and connection_open turns it on. With no query it " +
     "lists the connections that are on now.",

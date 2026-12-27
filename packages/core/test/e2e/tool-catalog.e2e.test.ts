@@ -165,6 +165,25 @@ describe("E2E-TOOL-CATALOG (ADR 0110)", () => {
     );
   });
 
+  it("E2E-TOOL-DISCOVERY: rejects a bad value through both task paths without a provider call", async () => {
+    const { herd, ran, tokens, catalog } = setup();
+    const { call, text } = await withToken(herd, tokens);
+    const key = "GMAIL_LIST_EMAILS";
+    expect(await text(await call(1, "tool_call", { name: key, args: { q: 2 } }))).toContain(
+      "schema",
+    );
+    expect(await text(await call(2, key, { q: false }))).toContain("schema");
+    expect(ran).toEqual([]);
+    expect(await text(await call(3, "tool_call", { name: key, args: { q: "hello" } }))).toContain(
+      "ran",
+    );
+    expect((await catalog.directory(key)).rows[0]).toMatchObject({
+      name: key,
+      calls: 1,
+      rejected: 2,
+    });
+  });
+
   it("runs a listed tool through the approval path, and keeps its own tools out of it", async () => {
     const { herd, ran, tokens } = setup();
     const { call, text } = await withToken(herd, tokens);

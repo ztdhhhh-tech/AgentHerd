@@ -884,7 +884,51 @@ function installFakeBridge(): void {
     recent: [],
     day: new Date().toISOString().slice(0, 10),
   });
+  const toolModes = new Map<string, import("@agentherd/host/api").ToolMode>();
   const fake: RemoteHost = {
+    toolDirectory: (query = "") => {
+      const tools = [
+        ["CALENDAR_LIST", "查找日历事件", "calendar", "按时间范围和关键词读取日历事件。"],
+        ["CALENDAR_CREATE", "创建日历事件", "calendar", "在选定的日历中添加一条日程。"],
+        ["FEED_READ", "读取热门项目", "feeds", "查看近期热门的开源项目。"],
+        ["DOCS_CHECK", "检查文档", "docs", "检查任务中的文档和引用。"],
+      ] as const;
+      const rows = tools
+        .map(([name, title, toolkit, description], i) => ({
+          name,
+          title,
+          toolkit,
+          description,
+          readOnly: i !== 1,
+          known: true,
+          cacheable: i === 0 || i === 2,
+          mode: toolModes.get(name) ?? ("standard" as const),
+          calls: [8, 2, 5, 3][i] ?? 0,
+          failures: 0,
+          hits: 0,
+          rejected: i === 1 ? 1 : 0,
+        }))
+        .filter((row) =>
+          (row.name + row.title + row.description).toLowerCase().includes(query.toLowerCase()),
+        );
+      return delay({
+        rows,
+        total: rows.length,
+        strategy: "lexical" as const,
+        indexed: 0,
+        sources: [
+          { connection: "Composio", state: "ready" as const, count: 2, elapsedMs: 94 },
+          { connection: "资讯", state: "ready" as const, count: 1, elapsedMs: 2 },
+          { connection: "插件", state: "timeout" as const, count: 0, elapsedMs: 5000 },
+          { connection: "小红书", state: "off" as const, count: 0, elapsedMs: 0 },
+          { connection: "always on", state: "ready" as const, count: 1, elapsedMs: 1 },
+        ],
+      });
+    },
+    setToolMode: (name, mode) => {
+      toolModes.set(name, mode);
+      return delay(undefined);
+    },
     routing: () => delay(routingView()),
     setRouting: (policy) => {
       routing = policy;

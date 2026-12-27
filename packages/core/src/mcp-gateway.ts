@@ -4,11 +4,14 @@
 import { randomBytes } from "node:crypto";
 import type { AppHints, ReportState } from "@agentherd/protocol";
 import type { AppCall } from "./app-calls.ts";
+import { checkArguments, validToolName } from "./catalog-policy.ts";
 import { appCallEnd, type OutsideActionEnd } from "./outside-actions.ts";
 import { ACK_WORDS_MAX, OWNER_WORDS_MAX, tooLong } from "./owner-text.ts";
 import {
+  type CatalogEntry,
   connectionHint,
   fileText,
+  isReadOnly,
   searchAnswer,
   showAnswer,
   TOOL_CALL,
@@ -181,7 +184,9 @@ export interface AppToolAttempt {
 }
 
 export interface AppTools {
-  list(): Promise<McpTool[]>;
+  list(refresh?: boolean): Promise<McpTool[]>;
+  /** A partially available source can still serve its healthy tools. */
+  degraded?(): boolean;
   /** Titles and hints of app tools by slug; unknown slugs are missing from the map. */
   describe(slugs: readonly string[]): Promise<Map<string, AppToolInfo>>;
   /** Validates a call before approval. Returns undefined for tools without preflight. */
@@ -235,6 +240,7 @@ export const MIJIA_SET_PROPERTY = "mijia_set_property";
 export const MIJIA_RUN_ACTION = "mijia_run_action";
 export const MIJIA_RUN_SCENE = "mijia_run_scene";
 const MIJIA_WRITES = new Set([MIJIA_SET_PROPERTY, MIJIA_RUN_ACTION, MIJIA_RUN_SCENE]);
+const mijiaNotSent = () => toolText(JSON.stringify({ state: "not-sent", reason: "blocked" }), true);
 export const MIJIA_TOOLS: readonly string[] = Object.freeze([
   MIJIA_LIST,
   MIJIA_STATUS,
@@ -393,6 +399,10 @@ export class McpGateway {
         if (params.name === TOOL_CALL)
           return answer(await this.toolCall(taskId, params.arguments, ready));
         if (params.name !== HERD_REPORT_TOOL.name) {
+          if (this.opts.catalog)
+            return answer(
+              await this.toolCall(taskId, { name: params.name, args: params.arguments }, ready),
+            );
           return answer(
             await this.callApp(taskId, params.name, params.arguments, undefined, ready),
           );
@@ -413,6 +423,13 @@ export class McpGateway {
 
   /** `DOCS_CHECK`, the one source tool a task still sees by name. */
   private async docsTool(): Promise<McpTool[]> {
+    const catalog = this.opts.catalog?.();
+    if (catalog) {
+      const entry = await catalog.entry(DOCS_CHECK_TOOL).catch(() => undefined);
+      return entry
+        ? [{ name: entry.name, description: entry.description, inputSchema: entry.schema }]
+        : [];
+    }
     const apps = this.opts.apps?.();
     if (apps === undefined) return [];
     try {
@@ -431,7 +448,7 @@ export class McpGateway {
   ): Promise<unknown> {
     const controller = this.ownerAttempts.get(taskId);
     const { approveExact, checkPreflight } = this.opts;
-    const notSent = () => toolText(JSON.stringify({ state: "not-sent", reason: "blocked" }), true);
+    const notSent = mijiaNotSent;
     if (controller === undefined || controller.signal.aborted) {
       return toolText(
         "Mi Home writes require the first active task prompt from a live owner message.",
@@ -498,8 +515,9 @@ export class McpGateway {
     const query = typeof v.query === "string" ? v.query : "";
     const toolkit = typeof v.toolkit === "string" && v.toolkit !== "" ? v.toolkit : undefined;
     try {
-      const open = await catalog.openSources();
-      const found = await catalog.search(query, toolkit);
+      const overview = !query.trim() && !toolkit;
+      const open = overview ? await catalog.openSources() : [];
+      const found = overview ? { rows: [], total: 0 } : await catalog.search(query, toolkit);
       return toolText(
         searchAnswer(
           query,
@@ -550,6 +568,7 @@ export class McpGateway {
     const entry = await catalog.entry(name).catch(() => undefined);
     // Composio's own meta tools are not listed, and are still called by name (ADR 0110).
     if (entry === undefined && !DIRECT_META.has(name) && name !== MULTI_EXECUTE) {
+      if (MIJIA_WRITES.has(name)) return mijiaNotSent();
       const off = catalog.offSource(name);
       return toolText(
         off === undefined
@@ -558,7 +577,58 @@ export class McpGateway {
         true,
       );
     }
-    return this.callApp(taskId, name, v.args, entry?.apps, ready);
+    try {
+      if (catalog.mode(name) === "off" || HIDDEN_META.has(name))
+        return toolText("The tool is unavailable.", true);
+      const entries: CatalogEntry[] = entry ? [entry] : [];
+      const dynamic: string[] = [];
+      if (entry) catalog.validate(entry, v.args);
+      if (name === MULTI_EXECUTE) {
+        const slugs = slugsOf(name, v.args);
+        if (typeof slugs === "string") return toolText(slugs, true);
+        if (slugs.length > 64) return toolText("Too many tools in a batch.", true);
+        for (const [index, slug] of slugs.entries()) {
+          if (
+            !validToolName(slug) ||
+            catalog.mode(slug) === "off" ||
+            HIDDEN_META.has(slug) ||
+            DIRECT_META.has(slug) ||
+            slug === MULTI_EXECUTE ||
+            RESERVED.has(slug)
+          )
+            return toolText("Invalid nested tool.", true);
+          const child = await catalog.entry(slug);
+          const args = argumentsOf(name, v.args, index);
+          // Some Composio sessions publish only the batch schema. Each inner
+          // operation still gets its own current hints, rules and approval.
+          if (entry && !child) {
+            checkArguments({ type: "object" }, args === undefined ? {} : args);
+            dynamic.push(slug);
+            continue;
+          }
+          if (!child || (entry ? child.source !== entry.source : !child.source.batch))
+            return toolText("This tool cannot run in a batch.", true);
+          catalog.validate(child, args);
+          entries.push(child);
+        }
+      }
+      const current = () =>
+        dynamic.every((slug) => catalog.mode(slug) !== "off") &&
+        catalog.mode(name) !== "off" &&
+        entries.every((e) => catalog.current(e)) &&
+        ready?.() !== false;
+      return await this.callApp(
+        taskId,
+        name,
+        v.args,
+        entry?.apps ?? entries[0]?.apps,
+        current,
+        catalog,
+        entry,
+      );
+    } catch (error) {
+      return toolText((error as Error).message, true);
+    }
   }
 
   private async callApp(
@@ -567,13 +637,19 @@ export class McpGateway {
     args: unknown,
     listed?: AppTools,
     ready?: () => boolean,
+    catalog?: ToolCatalog,
+    entry?: CatalogEntry,
   ): Promise<unknown> {
     if (ready?.() === false) return toolText("the task session is not ready", true);
     const apps = listed ?? this.opts.apps?.();
     if (typeof name !== "string" || apps === undefined || HIDDEN_META.has(name)) {
       return toolText(`unknown tool ${String(name)}`, true);
     }
-    if (MIJIA_WRITES.has(name)) return this.callMijiaWrite(taskId, apps, name, args, ready);
+    if (MIJIA_WRITES.has(name)) {
+      catalog?.activity.invalidate();
+      return this.callMijiaWrite(taskId, apps, name, args, ready);
+    }
+    const attempt = this.ownerAttempts.get(taskId);
     try {
       let prepared: AppToolPreflight | undefined;
       let beforeDispatch: (() => void) | undefined;
@@ -653,10 +729,34 @@ export class McpGateway {
       const settle = allowed.length === 0 ? undefined : this.opts.recordApps?.(taskId, allowed);
       let result: unknown;
       try {
-        result =
-          prepared === undefined
-            ? await apps.call(name, args)
-            : await prepared.execute(beforeDispatch);
+        const run = () =>
+          prepared === undefined ? apps.call(name, args) : prepared.execute(beforeDispatch);
+        const read = allowed.length === 1 && isReadOnly(allowed[0]?.hints);
+        const changes = !read || name === MULTI_EXECUTE;
+        if (changes) catalog?.activity.invalidate();
+        const reuse =
+          attempt &&
+          this.ownerAttempts.get(taskId) === attempt &&
+          !attempt.signal.aborted &&
+          catalog &&
+          entry &&
+          name !== MULTI_EXECUTE &&
+          catalog.mode(name) === "cache" &&
+          catalog.cacheable(entry, read)
+            ? { scope: attempt, binding: entry.binding, args }
+            : undefined;
+        try {
+          result =
+            catalog && allowed.length
+              ? await catalog.activity.record(
+                  allowed.map((c) => c.slug),
+                  run,
+                  reuse,
+                )
+              : await run();
+        } finally {
+          if (changes) catalog?.activity.invalidate();
+        }
       } catch (error) {
         settle?.(appCallEnd({ error }));
         throw error;

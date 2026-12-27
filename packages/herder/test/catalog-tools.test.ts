@@ -174,6 +174,9 @@ describe("the Herder's catalog tools (ADR 0110)", () => {
   });
 
   it("keeps a plugin's tools away from the Herder until the owner lets it use them", async () => {
+    const hidden = herder().tools;
+    expect((await run(hidden, "tool_show", { name: "NOTES__find" }))?.isError).toBe(true);
+    expect(text(await run(hidden, "tool_search", { query: "notes" }))).not.toContain("NOTES__find");
     const none = await run(herder().tools, "tool_call", { name: "NOTES__find" });
     expect(none?.isError).toBe(true);
     expect(text(none)).toContain("did not let you use the plugin plugin:notes");

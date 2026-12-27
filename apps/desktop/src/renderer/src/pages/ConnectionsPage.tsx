@@ -41,6 +41,7 @@ import {
 import { ConnectionsTopBar } from "./connections/ConnectionsTopBar";
 import { DiscoverDirectoryView } from "./connections/DiscoverDirectoryView";
 import { MyConnectionsView } from "./connections/MyConnectionsView";
+import { ToolDirectoryDialog } from "./connections/ToolDirectoryDialog";
 
 type ActiveModal =
   | { kind: "social"; platform: SocialView["platform"] }
@@ -61,6 +62,7 @@ export function ConnectionsPage() {
   const obsidianVault = useApp((s) => s.status?.obsidianVault) ?? "";
 
   const [mode, setMode] = useState<ConnectionsMode>("mine");
+  const [toolsOpen, openTools] = useState(false);
   const [dirFilter, setDirFilter] = useState<DiscoverFilter>("all");
   const [dirQuery, setDirQuery] = useState("");
   const [pluginCategory, setPluginCategory] = useState<string | undefined>();
@@ -509,7 +511,9 @@ export function ConnectionsPage() {
         mineCount={myConnections.attention.length + myConnections.active.length}
         attentionCount={myConnections.attention.length}
         onAddLink={() => setModal({ kind: "plugin-link" })}
+        onTools={() => openTools(true)}
       />
+      {toolsOpen && <ToolDirectoryDialog close={() => openTools(false)} />}
 
       {mode === "mine" ? (
         <MyConnectionsView

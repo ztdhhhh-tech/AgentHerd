@@ -9,6 +9,14 @@ export {
   Board,
   boardView,
 } from "./board.ts";
+export {
+  type CatalogHealth,
+  type ManagedTool,
+  readToolModes,
+  type ToolDirectory,
+  type ToolMode,
+  writeToolMode,
+} from "./catalog-policy.ts";
 export type { HerdDb, HerdStatement, LogCompare } from "./change-log.ts";
 export { compareWithLog, rebuildFromLog, tablesWithoutPrimaryKey } from "./change-log.ts";
 export type { Clock, Timer } from "./clock.ts";

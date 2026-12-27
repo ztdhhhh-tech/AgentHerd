@@ -26,6 +26,8 @@ import type {
   TaskSpan,
   TaskTier,
   TaskTold,
+  ToolDirectory,
+  ToolMode,
   TranscriptEntry,
   VerificationRecord,
   WorkflowAction,
@@ -46,6 +48,7 @@ import type {
 } from "@agentherd/protocol";
 
 export type {
+  CatalogHealth,
   HerderContextItem,
   HerderContextPart,
   HerderContextParts,
@@ -56,6 +59,7 @@ export type {
   MailboxAct,
   MailboxKind,
   MailboxSource,
+  ManagedTool,
   RouteModel,
   RouteOption,
   RoutingOverride,
@@ -64,6 +68,8 @@ export type {
   RoutingView,
   ScheduleWhen,
   TaskSpan,
+  ToolDirectory,
+  ToolMode,
   VerificationRecord,
   VerificationSpec,
   WorkflowAction,
@@ -1477,6 +1483,8 @@ export interface HostApi {
   grantLark(domains: string[]): Promise<LarkLogin>;
   /** A connection's actions and whether each asks first (ADR 0114). Empty when it is off. */
   connectionActions(ref: ConnectionRef): Promise<ConnectionActionView[]>;
+  toolDirectory(query?: string, refresh?: boolean): Promise<ToolDirectory>;
+  setToolMode(name: string, mode: ToolMode): Promise<void>;
   /** Sets one action to ask or run; null goes back to the standard. */
   setActionChoice(key: string, choice: ActionChoice | null): void;
   feeds(): FeedView[];
@@ -1677,6 +1685,8 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "logoutLark",
   "grantLark",
   "connectionActions",
+  "toolDirectory",
+  "setToolMode",
   "setActionChoice",
   "feeds",
   "setFeed",

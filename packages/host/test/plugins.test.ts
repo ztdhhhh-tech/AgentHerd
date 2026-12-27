@@ -234,7 +234,7 @@ const TOOLS: PluginTool[] = [
   { name: "write", description: "Writes a note", inputSchema: { type: "object" } },
 ];
 
-function setup(catalog?: unknown) {
+function setup(catalog?: unknown, discover: () => PluginTool[] = () => TOOLS) {
   const home = temp();
   const repo = temp();
   claudePlugin(join(repo, "notes-main", "plugins", "notes"));
@@ -268,7 +268,7 @@ function setup(catalog?: unknown) {
     client: (server): McpClient => {
       started.push(server);
       return {
-        tools: async () => TOOLS,
+        tools: async () => discover(),
         call: async (name, args) => {
           calls.push({ name, args });
           return { content: [{ type: "text", text: `did ${name}` }] };
@@ -349,6 +349,20 @@ describe("installing a plugin (ADR 0094)", () => {
       `summarize (notes): Summarize a long note — ${join(t.home, "plugins", "notes", "skills", "summarize", "SKILL.md")}`,
     );
     expect(t.store.views()[0]).toMatchObject({ state: "ready", tools: 2, readTools: 1 });
+  });
+
+  it("rediscovers new server capabilities on demand and rejects old handles when disabled", async () => {
+    let available = TOOLS;
+    const t = setup(undefined, () => available);
+    await t.store.install("o/notes/plugins/notes@main", { NOTES_TOKEN: "k1" });
+    const apps = t.store.tools();
+    if (!apps) throw new Error("missing tools");
+    expect((await apps.list()).map((t) => t.name)).toContain("NOTES__find");
+    available = [{ name: "lookup", description: "new", inputSchema: { type: "object" } }];
+    expect((await apps.list(true)).map((t) => t.name)).toEqual(["NOTES__lookup"]);
+    await t.store.set("notes", { enabled: false });
+    await expect(apps.call("NOTES__lookup", {})).rejects.toThrow(/unknown/);
+    expect(t.calls).toEqual([]);
   });
 
   it("lets the Herder use only read-only tools and skills, and only when the owner turns it on", async () => {
