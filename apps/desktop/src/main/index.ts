@@ -246,7 +246,15 @@ async function connect(): Promise<void> {
 ipcMain.handle("host:call", async (_event, method: HostMethod, params: unknown[]) => {
   if (!HOST_METHODS.includes(method)) throw new Error(`unknown method "${String(method)}"`);
   if (
-    ["planWorkflow", "startWorkflow", "workflowAction", "workflows"].includes(method) &&
+    [
+      "planWorkflow",
+      "startWorkflow",
+      "workflowAction",
+      "workflows",
+      "setRouting",
+      "previewRouting",
+      "routing",
+    ].includes(method) &&
     !fromMain(_event)
   ) {
     throw new Error("仅主窗口可操作协作计划");

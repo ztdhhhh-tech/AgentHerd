@@ -2,11 +2,12 @@
 // (ADR 0025). The Herder picks a model per task; the agent gets it through env, never through
 // its command line, so the key stays out of `ps`.
 
-import type { ModelService, ModelSettings, SecretStore } from "@agentherd/core";
+import type { ModelService, ModelSettings, RouteModel, SecretStore } from "@agentherd/core";
 import { parseModelRef } from "@agentherd/core";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { getProviders } from "@earendil-works/pi-ai/compat";
+import { getModels, getProviders } from "@earendil-works/pi-ai/compat";
 import { loginOf } from "./logins.ts";
+import { TIERS, type TierPlacement } from "./model-guide.ts";
 import {
   notReadyReason,
   PI_KEY_ENV,
@@ -162,6 +163,48 @@ export function modelChoices(settings: ModelSettings, agentIds: string[]): Model
       // The key does not change which agents can use a model; a placeholder is enough here.
       const agents = agentIds.filter((a) => agentModelEnv(a, model, "key") !== undefined);
       out.push({ ref: `${service.id}/${id}`, agents });
+    }
+  }
+  return out;
+}
+
+/** A custom gateway or an unknown model has no inferred rate. A zero placeholder is not a quote. */
+export function routingCatalog(
+  settings: ModelSettings,
+  agents: string[],
+  placement: TierPlacement,
+): RouteModel[] {
+  const entries = modelChoices(settings, agents);
+  const out: RouteModel[] = [];
+  for (const tier of TIERS) {
+    for (const { model: name } of placement[tier]) {
+      for (const service of settings.services) {
+        const ref = `${service.id}/${name}`;
+        const choice = entries.find((c) => c.ref === ref);
+        if (!choice?.agents.length) continue;
+        const model = resolved(service, name);
+        if (!model) continue;
+        const known =
+          service.kind === "builtin" &&
+          service.auth !== "subscription" &&
+          (getModels as (p: string) => Model<Api>[])(service.provider ?? "").some(
+            (m) => m.id === name,
+          );
+        const { input, output } = model.cost;
+        out.push({
+          ...choice,
+          tier,
+          vision: model.input.includes("image"),
+          ...(known && model.contextWindow > 0 ? { window: model.contextWindow } : {}),
+          ...(known &&
+          Number.isFinite(input + output) &&
+          input >= 0 &&
+          output >= 0 &&
+          input + output > 0
+            ? { rate: { input, output } }
+            : {}),
+        });
+      }
     }
   }
   return out;

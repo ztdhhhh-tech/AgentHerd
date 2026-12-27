@@ -37,6 +37,7 @@ Click the pet in the corner of your screen to tell the Herder what you want. The
 
 ### Hand out work and follow it
 
+- **Route task models.** In 模型 → 路由设置, [compare eligible models](docs/spec/03-agents.md#managed-model-routing) and set estimated token and cost limits for managed tasks.
 - **The Herder keeps watch.** It picks the agent and model, follows progress, notices a stuck task, and tells you each result in its own words.
 - **Coordinate agents.** Open 任务 → 多 Agent 协作 to [plan a workflow](docs/workflows.md). Review the dependencies, run independent steps in parallel and inspect the results before releasing a gated step.
 - **Tasks keep going.** Each task works on a copy of your project and is kept after it ends, so you can pick it up days later.

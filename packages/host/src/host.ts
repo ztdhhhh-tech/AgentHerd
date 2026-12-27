@@ -32,6 +32,9 @@ import {
   putService,
   RESIDENT_CAPS,
   type ReportFile,
+  type RoutingPolicy,
+  type RoutingView,
+  rankRoutes,
   readActionChoices,
   removeService,
   runGh,
@@ -68,6 +71,7 @@ import {
   proxyRoutes,
   requestStream,
   resolveModel,
+  routingCatalog,
   serviceKey,
   serviceReady,
   sourceConfig,
@@ -1408,6 +1412,14 @@ export class Host implements HostApi {
             ],
           }),
       agentModels: {
+        catalog: () =>
+          routingCatalog(
+            this.settings(),
+            this.herdProfiles()
+              .filter((p) => !p.ownModels)
+              .map((p) => p.id),
+            this.placement(),
+          ),
         list: () =>
           modelChoices(
             this.settings(),
@@ -1925,6 +1937,22 @@ export class Host implements HostApi {
 
   taskMetrics(): TaskMetricsView {
     return taskMetricsView(this.herd?.store);
+  }
+
+  routing(): RoutingView {
+    if (!this.herd) throw new Error("AgentHerd is not running");
+    return this.herd.routing.view();
+  }
+
+  setRouting(policy: RoutingPolicy): RoutingView {
+    if (!this.herd) throw new Error("AgentHerd is not running");
+    return this.herd.routing.configure(policy);
+  }
+
+  previewRouting(text: string) {
+    if (typeof text !== "string" || !text.trim() || text.length > 12000)
+      throw new Error("Invalid routing preview");
+    return rankRoutes(this.routing(), { text });
   }
 
   private pendingWorkflowRedactor: ((text: string) => string) | undefined;

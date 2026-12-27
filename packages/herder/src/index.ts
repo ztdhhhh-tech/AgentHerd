@@ -17,6 +17,7 @@ export {
   modelChoices,
   modelEnvFor,
   modelLaunchFor,
+  routingCatalog,
 } from "./agent-models.ts";
 export { CATALOG_TOOL_NAMES, CONNECTIONS, catalogTools } from "./catalog-tools.ts";
 export {

@@ -194,6 +194,8 @@ export interface HerderHost {
   models(): { ref: string; agents: string[] }[];
   /** Whether a model answers now; true when there is nothing to check with. */
   checkModel(ref: string): Promise<{ ok: true } | { ok: false; message: string }>;
+  smartRouting?(): boolean;
+  routeModel?(request: import("./model-routing.ts").RoutingRequest): Promise<string>;
   /**
    * `title` is the task's short name, chosen by the Herder; `prompt` is what the agent receives. `model` ("service/model")
    * runs the agent with that model; without it the agent uses its own settings.
@@ -209,6 +211,7 @@ export interface HerderHost {
     /** Steps leaving the Mac the owner allowed for this task in their request (ADR 0056). */
     allowed?: readonly OutboundStep[],
     liveOwnerTurn?: LiveOwnerTurn,
+    route?: { automatic: boolean; hard: boolean },
   ): Promise<string>;
   promptTask(taskId: string, text: string, images?: OwnerImage[], ownerAuthorized?: boolean): void;
   /** A new short name for a task, when its work changed. */

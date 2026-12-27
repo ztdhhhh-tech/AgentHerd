@@ -1406,6 +1406,31 @@ describe("Host", () => {
     expect(internals.herdProfiles().map((p) => p.id)).toEqual(["pi"]);
   });
 
+  it("previews only compatible managed models with the saved prices and tier order", async () => {
+    const { host } = makeHost(false, ["pi"]);
+    await host.start();
+    await host.putService({
+      id: "gw",
+      name: "Gateway",
+      kind: "openai-compatible",
+      baseUrl: "https://gw.example/v1",
+      models: ["x-flash", "legacy"],
+    });
+    expect(host.routing().policy.enabled).toBe(false);
+    host.setModelTiers({ strong: ["legacy"], balanced: [], fast: ["x-flash"] });
+    const setup = host.setRouting({
+      enabled: true,
+      goal: "balanced",
+      taskUsd: 1,
+      models: [{ ref: "gw/x-flash", rate: { input: 1, output: 2 } }],
+    });
+    expect(setup.models.map((m) => m.tier)).toEqual(["strong", "fast"]);
+    const preview = host.previewRouting("hello");
+    expect(preview.ranked[0]?.ref).toBe("gw/x-flash");
+    expect(preview.ranked[1]?.blocked).toBe("unknown-price");
+    expect(host.routing().tokens).toBe(0);
+  });
+
   it("places models in tiers by name, keeps where the owner drags them, and resets", async () => {
     const t = makeHost(false);
     await t.host.putService({

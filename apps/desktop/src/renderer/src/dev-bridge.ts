@@ -855,7 +855,63 @@ function installFakeBridge(): void {
     return { tiers, custom: placed !== null };
   };
 
+  let routing: import("@agentherd/host/api").RoutingPolicy = {
+    enabled: false,
+    goal: "balanced",
+    models: [],
+  };
+  const routingModels = () =>
+    models.services.flatMap((s) =>
+      s.models.map((id) => {
+        const ref = `${s.id}/${id}`;
+        return {
+          ref,
+          vision: false,
+          tools: true,
+          agents: ["pi"],
+          tier: fakeTier(id),
+          samples: 0,
+          successRate: null,
+          p95Ms: null,
+          ...routing.models.find((m) => m.ref === ref),
+        };
+      }),
+    );
+  const routingView = () => ({
+    policy: routing,
+    models: routingModels(),
+    tokens: 0,
+    recent: [],
+    day: new Date().toISOString().slice(0, 10),
+  });
   const fake: RemoteHost = {
+    routing: () => delay(routingView()),
+    setRouting: (policy) => {
+      routing = policy;
+      return delay(routingView());
+    },
+    previewRouting: (text) => {
+      const tier = /重构|架构|复杂/.test(text)
+        ? "strong"
+        : /代码|测试/.test(text)
+          ? "balanced"
+          : "fast";
+      const input = text.length,
+        output = tier === "strong" ? 4096 : tier === "balanced" ? 2048 : 512;
+      return delay({
+        estimate: { tier, input, output, tools: tier !== "fast" },
+        ranked: routingModels()
+          .map((m) => ({
+            ref: m.ref,
+            score: m.tier === tier ? 90 : 70,
+            usd: m.rate ? (m.rate.input * input + m.rate.output * output) / 1e6 : null,
+            ...(!m.rate && routing.taskUsd !== undefined
+              ? { blocked: "unknown-price" as const }
+              : {}),
+          }))
+          .sort((a, b) => Number(!!a.blocked) - Number(!!b.blocked) || b.score - a.score),
+      });
+    },
     ...devWorkflows(sim === "empty" || sim === "no-agent", delay),
     ...fakeDevices(new URLSearchParams(location.search).get("devices"), emit, delay),
     apps: (search) =>

@@ -30,6 +30,7 @@ import {
 } from "./herd-context.ts";
 import type { OwnerImage } from "./herder-port.ts";
 import { LESSON_JOB } from "./memory-store.ts";
+import { RoutingError } from "./model-routing.ts";
 import { noteToolCall, type OutsideAction, unsureNote } from "./outside-actions.ts";
 import { ownerAgentName, requiresOwnerRequest } from "./owner-request.ts";
 import { ACK_WORDS_MAX, tooLong } from "./owner-text.ts";
@@ -260,6 +261,7 @@ export class TaskRunner {
     from: PromptFrom = "owner",
     delegatedByLiveOwner = false,
     workflow?: WorkflowAttempt,
+    selection?: { automatic: boolean; hard: boolean },
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
     if (this.stopping) return Promise.reject(new Error("AgentHerd is stopping"));
     const abort = workflow?.abort ?? new AbortController();
@@ -275,6 +277,7 @@ export class TaskRunner {
       abort,
       delegatedByLiveOwner,
       workflow,
+      selection,
     ).finally(() => {
       if (launch.task !== undefined) this.startingTasks.delete(launch.task);
       this.starting.delete(abort);
@@ -296,6 +299,7 @@ export class TaskRunner {
     abort: AbortController,
     delegatedByLiveOwner: boolean,
     workflow?: WorkflowAttempt,
+    selection?: { automatic: boolean; hard: boolean },
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
     const { signal } = abort;
     signal.throwIfAborted();
@@ -305,7 +309,27 @@ export class TaskRunner {
     const modelStart = ctx.clock.now().getTime();
     // An agent with its own models (Antigravity, ADR 0104) takes the owner's model by name.
     const own = found.ownModels === true;
-    if (!own) model = await this.configuredModel(profileId, model, workflow?.abort.signal);
+    const route =
+      !own && !requiresOwnerRequest(profileId) && ctx.routing.enabled()
+        ? {
+            automatic: selection?.automatic ?? model === undefined,
+            hard: selection?.hard ?? false,
+            images: images.length,
+          }
+        : undefined;
+    if (!own) {
+      if (route && !selection)
+        model = await ctx.routing.choose(
+          {
+            profileId,
+            text: prompt,
+            images: images.length,
+            ...(model ? { pinned: model } : {}),
+          },
+          signal,
+        );
+      model = await this.configuredModel(profileId, model, signal);
+    }
     signal.throwIfAborted();
     let profile = found;
     if (model !== undefined && !own) {
@@ -355,6 +379,7 @@ export class TaskRunner {
       queue: [],
       busy: false,
       ...(delegatedByLiveOwner && !this.stopping ? { ownerAttempt: new AbortController() } : {}),
+      ...(route ? { route } : {}),
       starting: true,
     };
     if (workflow) {
@@ -762,7 +787,8 @@ export class TaskRunner {
         };
         // While a turn runs, an agent that takes it reads the message at its next step (ADR 0063).
         if (first) f.queue.unshift(entry);
-        else if (steerable(f, from)) this.steer(f, entry);
+        else if (steerable(f, from) && (f.profile.ownModels || !this.ctx.routing.enabled()))
+          this.steer(f, entry);
         else this.enqueue(f, entry);
       });
     };
@@ -1565,12 +1591,17 @@ export class TaskRunner {
       switched: false,
       error: failure instanceof Error ? failure : new Error("agent failed"),
     } as const;
-    if (this.workflows.has(f) || interrupted(failure)) return original;
+    if (interrupted(failure) || failure instanceof RoutingError) return original;
     const why = original.error.message;
     const { ctx } = this;
     const models = ctx.opts.agentModels;
     const failed = f.task.model;
-    if (models?.next === undefined || failed === undefined || f.endedWhy !== undefined)
+    if (
+      models === undefined ||
+      (!models.next && !f.route) ||
+      failed === undefined ||
+      f.endedWhy !== undefined
+    )
       return original;
     // Its models are not in AgentHerd's list (ADR 0104): nothing to switch to.
     if (f.profile.ownModels === true || requiresOwnerRequest(f.profile.id)) return original;
@@ -1581,6 +1612,8 @@ export class TaskRunner {
       f.turn.requestedPermission
     )
       return original;
+    if (f.route) ctx.routing.failed(failed);
+    if (this.workflows.has(f) || f.route?.automatic === false) return original;
     const tried = f.triedModels ?? [];
     if (!tried.includes(failed)) tried.push(failed);
     f.triedModels = tried;
@@ -1590,7 +1623,22 @@ export class TaskRunner {
     let ref: string;
     let profile: AgentProfile;
     try {
-      const next = await models.next(f.profile.id, failed, tried);
+      const next = f.route
+        ? {
+            profileId: f.profile.id,
+            model: await ctx.routing.choose(
+              {
+                profileId: f.profile.id,
+                exclude: tried,
+                text: ctx.store.prompts(f.task.id).at(-1)?.text ?? f.task.title,
+                hard: f.route.hard,
+                images: f.route.images,
+              },
+              signal,
+              f.task.id,
+            ),
+          }
+        : await models.next?.(f.profile.id, failed, tried);
       if (next === undefined) return original;
       const base = ctx.opts.profiles.find((p) => p.id === next.profileId);
       if (base === undefined || base.ownModels === true || requiresOwnerRequest(base.id))
@@ -1894,6 +1942,21 @@ export class TaskRunner {
     try {
       const blocked = this.sendError(f, connection, agentSessionId);
       if (blocked !== undefined) throw blocked;
+      if (!f.profile.ownModels && !requiresOwnerRequest(f.profile.id) && f.task.model) {
+        ctx.routing.reserve(
+          sessionId,
+          f.task.model,
+          f.profile.id,
+          { text: prompt, subject: text, images: images.length, hard: f.route?.hard ?? false },
+          goesOn && (!f.switches || (f.turnsEnded ?? 0) > 0)
+            ? "continuation"
+            : f.switches
+              ? "fallback"
+              : f.route?.automatic
+                ? "automatic"
+                : "assigned",
+        );
+      }
       const endAttempt =
         ownerAttempt === undefined || ownerAttempt.signal.aborted || f.ended
           ? undefined
@@ -1908,6 +1971,7 @@ export class TaskRunner {
           images.map((i) => ({ data: i.data, mimeType: i.mimeType })),
         ));
         trace.stopReason(stopReason, true);
+        if (f.route && f.task.model && stopReason === "end_turn") ctx.routing.healthy(f.task.model);
       } finally {
         endAttempt?.();
         if (f.ownerAttempt === ownerAttempt) delete f.ownerAttempt;
@@ -1944,6 +2008,14 @@ export class TaskRunner {
                   async (summary) => {
                     const blocked = this.sendError(f, connection, agentSessionId);
                     if (blocked !== undefined) throw blocked;
+                    if (!f.profile.ownModels && !requiresOwnerRequest(f.profile.id) && f.task.model)
+                      ctx.routing.reserve(
+                        sessionId,
+                        f.task.model,
+                        f.profile.id,
+                        { text: summary },
+                        "summary",
+                      );
                     await connection.prompt(agentSessionId, summary);
                   },
                   f,

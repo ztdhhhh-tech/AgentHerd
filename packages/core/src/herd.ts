@@ -50,6 +50,7 @@ import {
   type MailboxSourceInput,
 } from "./mailbox.ts";
 import { type JsonRpcMessage, McpGateway } from "./mcp-gateway.ts";
+import { ModelRouting } from "./model-routing.ts";
 import { noticeLevels, setNoticeLevel } from "./notices.ts";
 import { Outbox } from "./outbox.ts";
 import { type OutsideAction, shortTitle, UNSURE_SHOWN } from "./outside-actions.ts";
@@ -109,6 +110,7 @@ export class Herd {
   readonly waits: WaitWatch;
   /** Local owner-confirmed plans. Ordinary task sessions still own their permissions. */
   readonly workflows: Workflows;
+  readonly routing: ModelRouting;
   /** Tasks cut off by the last stop or crash, asked about once the channel is up. */
   private interrupted: string[] = [];
   private mode: Mode;
@@ -157,7 +159,12 @@ export class Herd {
       ...(opts.watchdogSeconds === undefined ? {} : { watchdogSeconds: opts.watchdogSeconds }),
       ...(opts.maxQuietMinutes === undefined ? {} : { maxQuietMinutes: opts.maxQuietMinutes }),
     });
+    this.routing = new ModelRouting(this.store, this.clock, {
+      catalog: () => this.opts.agentModels?.catalog?.() ?? [],
+      check: async (ref) => this.opts.agentModels?.check?.(ref) ?? { ok: true },
+    });
     this.ctx = {
+      routing: this.routing,
       opts,
       store: this.store,
       registry: this.registry,
@@ -382,7 +389,19 @@ export class Herd {
           }),
       sources: () => this.ctx.sources.list(),
       checkModel: async (ref) => this.opts.agentModels?.check?.(ref) ?? { ok: true },
-      startTask: async (profileId, cwd, title, prompt, model, images, allowed, liveOwnerTurn) => {
+      smartRouting: () => this.routing.enabled(),
+      routeModel: (request) => this.routing.choose(request),
+      startTask: async (
+        profileId,
+        cwd,
+        title,
+        prompt,
+        model,
+        images,
+        allowed,
+        liveOwnerTurn,
+        route,
+      ) => {
         const { taskId, turn } = await this.runner.startTask(
           profileId,
           cwd,
@@ -393,6 +412,8 @@ export class Herd {
           allowed,
           "herder",
           this.started && this.owner.consumeLiveTurn(liveOwnerTurn),
+          undefined,
+          route,
         );
         turn.catch(() => {});
         return taskId;

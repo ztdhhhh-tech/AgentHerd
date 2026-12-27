@@ -750,7 +750,19 @@ export function herderTools(
           if (asked === undefined) {
             throw new Error("no configured model can run this task; configure models in AgentHerd");
           }
-          const picked = await pickService(host, asked, named, tiers, models);
+          const picked: PickedModel =
+            host.smartRouting?.() && host.routeModel
+              ? {
+                  ref: await host.routeModel({
+                    text: args.ownerText,
+                    images: t.images.length,
+                    hard,
+                    refs: models.map((m) => m.ref),
+                    ...(named ? { profileId: named } : {}),
+                    ...(askedModel ? { pinned: askedModel } : {}),
+                  }),
+                }
+              : await pickService(host, asked, named, tiers, models);
           const ref = picked.ref;
           return {
             profile:
@@ -839,7 +851,7 @@ export function herderTools(
         });
         if (explicit) t.agentDispatched = true;
         const taskId =
-          allowed.length > 0 || t.liveOwnerTurn !== undefined
+          allowed.length > 0 || t.liveOwnerTurn !== undefined || (!own && host.smartRouting?.())
             ? await host.startTask(
                 profile,
                 cwd,
@@ -849,6 +861,9 @@ export function herderTools(
                 t.images.length === 0 ? undefined : t.images,
                 allowed.length === 0 ? undefined : allowed,
                 t.liveOwnerTurn,
+                ...(!own && host.smartRouting?.()
+                  ? ([{ automatic: !askedModel, hard }] as const)
+                  : ([] as const)),
               )
             : t.images.length === 0
               ? await host.startTask(profile, cwd, title, prompt, model)
@@ -1245,5 +1260,9 @@ function modelLines(host: HerderHost, modelTiers?: () => TierPlacement): string[
   const placement = modelTiers?.();
   const guide = placement === undefined ? "" : tiersText(placement);
   if (guide) lines.push(guide);
+  if (host.smartRouting?.())
+    lines.push(
+      "Automatic task routing is enabled. Omit model unless the owner explicitly names one. Preserve a requested agent and set hard for complex engineering tasks.",
+    );
   return lines;
 }

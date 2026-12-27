@@ -30,6 +30,7 @@ import type { Inbox } from "./inbox.ts";
 import type { Mailbox, MailboxCheck } from "./mailbox.ts";
 import type { AppTools, HerdReport, McpGateway } from "./mcp-gateway.ts";
 import type { Completer, Embedder } from "./memory-store.ts";
+import type { ModelRouting, RouteModel } from "./model-routing.ts";
 import type { Outbox } from "./outbox.ts";
 import type { Registry } from "./registry.ts";
 import type { ReportFile } from "./report.ts";
@@ -186,6 +187,8 @@ export function withModel(profile: AgentProfile, launch: ModelLaunch): AgentProf
 
 /** The owner's models and how an agent runs one (ADR 0025). Supplied by the host. */
 export interface AgentModels {
+  /** Host catalog with capabilities, published prices and the owner's tier order. */
+  catalog?(): RouteModel[];
   /** Models in the owner's list ("service/model"), with the profile ids that can run each. */
   list(): { ref: string; agents: string[] }[];
   /** The env and extra arguments that make the agent use the model. Throws when it cannot. */
@@ -272,6 +275,7 @@ export interface Following {
   turnsEnded?: number;
   /** Models this task already ran into an error with. */
   triedModels?: string[];
+  route?: { automatic: boolean; hard: boolean; images: number };
   /** Agent or model switches so far. */
   switches?: number;
   /** Turns the owner asked for (not AgentHerd's background checks); more than one may mean a correction. */
@@ -346,6 +350,7 @@ export interface RunResult {
 
 /** What the parts of the Herd share. The Herd owns it; the parts only read the fields. */
 export interface HerdContext {
+  readonly routing: ModelRouting;
   readonly opts: HerdOptions;
   readonly store: Store;
   readonly registry: Registry;

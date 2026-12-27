@@ -215,6 +215,19 @@ export {
   type WriteMeta,
 } from "./memory-store.ts";
 export {
+  estimateRoute,
+  ModelRouting,
+  type RouteModel,
+  type RouteOption,
+  RoutingError,
+  type RoutingOverride,
+  type RoutingPolicy,
+  type RoutingRequest,
+  type RoutingView,
+  rankRoutes,
+  type TaskTier,
+} from "./model-routing.ts";
+export {
   type CustomApi,
   chooseModel,
   emptyModelSettings,

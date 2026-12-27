@@ -9,7 +9,8 @@ Applied ADRs: [0015](../adr/0015-acp-is-the-only-runtime-protocol.md),
 [0141](../adr/0141-limit-acp-session-setup.md),
 [0142](../adr/0142-manage-the-acp-process-tree.md),
 [0143](../adr/0143-trace-task-execution.md),
-[0145](../adr/0145-schedule-owner-reviewed-workflows.md).
+[0145](../adr/0145-schedule-owner-reviewed-workflows.md),
+[0146](../adr/0146-route-managed-task-models.md).
 
 AgentHerd reaches agents in two ways, from one rule set. Only the ACP runtime is built; rule export
 is put off ([§2](#2-rule-export)):
@@ -107,6 +108,41 @@ this list: it runs with the
 model its account gives, a model the owner names is set in the session by its own name, and the
 Herder only ever starts it on request — never as an automatic pick, not even when it is the only
 installed agent.
+
+### Managed model routing
+
+Use 模型 → 路由设置 to opt into smart routing. The existing tier order remains the
+default. The owner can prioritize task difficulty, cost or capability, set a daily
+token allowance and an estimated USD limit per task, and enter model-specific
+context sizes, tool support and USD rates per million input and output tokens.
+A pair of zeros explicitly declares a free model. Unknown prices stay unknown.
+The owner can import a matching model's completed trials from an
+[Agent Evals](../agent-evals.md) JSON report and choose a prompt variant.
+Only its pass count and sample size enter the policy.
+
+The router handles managed agents in direct starts, Herder delegation and workflow
+steps. It filters incompatible profiles, pinned references, image and tool requirements,
+known context limits, budget and cooldown. It scores the eligible models using task
+difficulty, price, owner tier order, optional evaluation evidence, and the recent
+success rate and P95 of completed task turns. The latest 100 tasks provide this
+history. Runs with a recorded model switch are excluded to avoid attributing earlier
+attempts to the final model. A preview does not probe models or spend the budget.
+
+At most four eligible services are checked, each with a 15-second wait. Concurrent
+requests for the same service/model share a probe. A failed check or eligible early
+failure opens a 2–10 minute cooldown. An automatic early retry stays on the same
+agent. A service/model selected by the owner stays pinned. Workflows retain their
+own stricter retry rules. Existing sessions keep their assigned model.
+
+The router reserves the estimated input plus 512, 2048 or 4096 output tokens for
+fast, balanced or strong tasks. Each image adds 1024 estimated input tokens.
+Parallel branches share one daily ledger, reset at UTC midnight. A task's cost
+estimate includes earlier reserved attempts. With a USD limit, missing rates
+block dispatch. Follow-ups queue as separate turns while routing is enabled.
+Summary prompts also reserve a budget. Failed attempts retain their reservation.
+The last 30 entries show model, task ID, time, reason and estimates without prompts.
+The [limits of the estimate](../adr/0146-route-managed-task-models.md) apply even
+when an agent independently reports a session cost.
 
 ### ACP startup timeouts
 

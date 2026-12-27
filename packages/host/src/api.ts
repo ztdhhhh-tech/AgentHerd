@@ -18,9 +18,13 @@ import type {
   ModelRole,
   ModelService,
   ModelSettings,
+  RouteOption,
+  RoutingPolicy,
+  RoutingView,
   ScheduleWhen,
   Task,
   TaskSpan,
+  TaskTier,
   TaskTold,
   TranscriptEntry,
   WorkflowAction,
@@ -51,6 +55,12 @@ export type {
   MailboxAct,
   MailboxKind,
   MailboxSource,
+  RouteModel,
+  RouteOption,
+  RoutingOverride,
+  RoutingPolicy,
+  RoutingRequest,
+  RoutingView,
   ScheduleWhen,
   TaskSpan,
   WorkflowAction,
@@ -1407,6 +1417,12 @@ export interface HostApi {
   updateSettings(patch: SettingsPatch): HostStatus;
   /** The owner's models in tiers; the Herder reads them to pick a task's model (ADR 0028). */
   modelTiers(): ModelTiersView;
+  routing(): RoutingView;
+  setRouting(policy: RoutingPolicy): RoutingView;
+  previewRouting(text: string): {
+    estimate: { tier: TaskTier; input: number; output: number; tools: boolean };
+    ranked: RouteOption[];
+  };
   /** Saves where the owner put each model (by name); null forgets it and uses the name rules. */
   setModelTiers(tiers: Record<Tier, string[]> | null): ModelTiersView;
   /** Connects the channel again, e.g. after a network failure. */
@@ -1627,6 +1643,9 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "setupState",
   "updateSettings",
   "modelTiers",
+  "routing",
+  "setRouting",
+  "previewRouting",
   "setModelTiers",
   "reconnect",
   "agents",

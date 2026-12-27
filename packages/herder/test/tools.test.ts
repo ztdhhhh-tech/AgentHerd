@@ -55,7 +55,7 @@ function tools(
     const result = await tool.execute("id", args as never);
     return result.content.map((c) => (c.type === "text" ? c.text : "")).join("");
   };
-  return { call, rec, ctx, names: [...byName.keys()] };
+  return { call, rec, ctx, host, names: [...byName.keys()] };
 }
 
 describe("isVerbatim", () => {
@@ -442,6 +442,33 @@ describe("tools", () => {
     await call("session_start", { name: "fix", project: tmpdir(), ownerText: "fix it" });
     expect(rec.started[0]?.model).toBe("relay/gpt-6.1-sol");
     expect(rec.started[0]?.profileId).toBe("codex");
+  });
+
+  it("uses smart routing for managed tasks and forwards owner constraints to it", async () => {
+    const { host, call, rec } = tools(
+      { ownerText: "Review" },
+      {
+        models: [
+          { ref: "site/fast", agents: ["pi"] },
+          { ref: "site/strong", agents: ["pi"] },
+        ],
+        profiles: [{ id: "pi", name: "Pi" }],
+      },
+    );
+    host.smartRouting = () => true;
+    host.routeModel = async (request) => {
+      expect(request).toMatchObject({
+        profileId: "pi",
+        text: "Review",
+        hard: true,
+        refs: ["site/fast", "site/strong"],
+      });
+      return request.pinned ?? "site/strong";
+    };
+    const args = { name: "review", ownerText: "Review", profile: "pi", hard: true };
+    await call("session_start", args);
+    await call("session_start", { ...args, model: "site/fast" });
+    expect(rec.started.map((r) => r.model)).toEqual(["site/strong", "site/fast"]);
   });
 
   it("limits omitted-model selection to the named agent's configured models", async () => {

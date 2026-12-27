@@ -6,6 +6,7 @@ import { Activity, Boxes, KeyRound, Plus } from "lucide-react";
 import { useState } from "react";
 import { AddServiceDialog } from "../components/AddServiceDialog";
 import { FoundServices } from "../components/FoundServices";
+import { ModelRouting } from "../components/ModelRouting";
 import { ModelTiers } from "../components/ModelTiers";
 import { RolePicker } from "../components/RolePicker";
 import { ServiceCard } from "../components/ServiceCard";
@@ -111,6 +112,7 @@ export function ModelsPage() {
   return (
     <div className="flex flex-col gap-7">
       <RolePicker />
+      <ModelRouting />
       <ModelTiers />
       <ServiceList />
     </div>
