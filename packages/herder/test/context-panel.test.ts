@@ -8,7 +8,9 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
 import { measureContext } from "../src/context.ts";
+import { HISTORY_HEADER } from "../src/context-history.ts";
 import { Herder } from "../src/herder.ts";
+import { conversation, markers } from "./context-evals/benchmark.ts";
 import { fakeHost } from "./helpers.ts";
 
 let faux: FauxProviderRegistration[] = [];
@@ -157,6 +159,43 @@ describe("what the Herder's requests are made of (ADR 0093)", () => {
       ["folds", "m00002–m00040 三月发票"],
       ["folds", "折叠回执"],
     ]);
+  });
+
+  it("projects history at the real model boundary without persisting the evidence note", async () => {
+    const registration = registerFauxProvider();
+    faux.push(registration);
+    const { host, rec } = fakeHost();
+    rec.log.push(...conversation("en", 65).flat());
+    const seen: string[] = [];
+    const make = () =>
+      new Herder({
+        host,
+        model: registration.getModel(),
+        contextCap: () => 64000,
+        streamFn: (model, context, options) => {
+          seen.push(JSON.stringify(context.messages));
+          return streamSimple(model, context, options);
+        },
+        sleep: async () => {},
+      });
+    registration.setResponses([
+      fauxAssistantMessage("Checked."),
+      fauxAssistantMessage("Still checked."),
+    ]);
+    for (const question of ["Read back the evidence.", "Confirm the original scope."]) {
+      const herder = make();
+      herder.ownerMessage(question);
+      await herder.idle();
+      const view = seen.at(-1);
+      expect(view).toContain(question);
+      expect(view).toContain(HISTORY_HEADER);
+      for (const marker of markers.en) expect(view).toContain(marker);
+      expect(view).not.toContain("shelf-0-position-96");
+      expect(JSON.stringify(rec.log)).not.toContain(HISTORY_HEADER);
+      expect(JSON.stringify(rec.log)).toContain("shelf-0-position-96");
+    }
+    expect(seen).toHaveLength(2);
+    expect(rec.started).toHaveLength(0);
   });
 
   it("keeps the numbers the model counted for each request, with what was sent", async () => {

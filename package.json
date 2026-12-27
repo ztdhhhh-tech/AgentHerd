@@ -11,6 +11,7 @@
     "agent:eval": "node scripts/agent-evals/cli.ts",
     "memory:eval": "node scripts/memory-evals/cli.ts",
     "tools:eval": "node scripts/tool-evals/cli.ts",
+    "context:eval": "node packages/herder/test/context-evals/cli.ts",
     "check": "node scripts/check-lines.ts && biome check . && tsc --noEmit -p scripts && pnpm -r --parallel typecheck",
     "test": "vitest run",
     "format": "biome format --write ."

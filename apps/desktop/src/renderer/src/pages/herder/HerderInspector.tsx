@@ -761,8 +761,7 @@ export function HerderInspector({
             </span>
           </div>
           <p className="mt-1 text-ink-muted text-xs">
-            {rawSeg.messages} 条消息 · {rounds.length}{" "}
-            轮最近对话原样送给模型；点击任意一轮查看消息流
+            {rawSeg.messages} 条消息 · {rounds.length} 轮未折叠对话，点击任意一轮查看完整消息流
           </p>
         </div>
 

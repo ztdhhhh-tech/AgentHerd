@@ -144,6 +144,9 @@ describe("the 上下文 tab from herd.db (ADR 0095)", () => {
     // The folded 6,000 characters are gone from what goes out; the summary is there.
     expect(view.now?.tokens).toBeLessThan(view.facts.tokens);
     expect(view.now?.parts.system).toBeGreaterThan(0);
+    expect(view.now?.items.some((item) => item.seq === 2 && item.part === "owner")).toBe(true);
+    expect(view.now?.budget).toMatchObject({ levels: 1, identified: 1, carried: 1, restored: 1 });
+    expect(view.now?.budget?.original).toBeGreaterThan(view.now?.budget?.projected ?? 0);
     expect(view.now?.items.some((i) => i.text.includes("甲甲甲"))).toBe(false);
 
     expect(view.facts).toMatchObject({

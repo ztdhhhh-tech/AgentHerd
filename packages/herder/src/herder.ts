@@ -18,7 +18,7 @@ import type {
 import { countTokens, dataHomes, REVIEW_JOB } from "@agentherd/core";
 import { Agent, type AgentMessage, type AgentTool, type StreamFn } from "@agentherd/herder-loop";
 import { checkHerdUi, herdUiChoices } from "@agentherd/protocol/herd-ui";
-import { guardCheck } from "@agentherd/rules";
+import { guardCheck, redact } from "@agentherd/rules";
 import { type Api, isContextOverflow, type Model } from "@earendil-works/pi-ai";
 import { CATALOG_TOOL_NAMES, catalogTools } from "./catalog-tools.ts";
 import {
@@ -232,6 +232,7 @@ export class Herder implements HerderPort {
     this.context = new HerderContext(
       {
         contextWindow: () => this.current.model.contextWindow,
+        clean: (text) => this.host.memory?.redact(text) ?? redact(text),
         ...(opts.contextCap === undefined ? {} : { contextCap: opts.contextCap }),
         messages: () => this.agent.state.messages,
         audit: (type, data) => this.host.audit(type, data),

@@ -77,7 +77,7 @@ function mapBoxTip(b: MapBox, view: HerderContextView): { title: string; detail:
   }
   return {
     title: `原文 #${b.startSeq ?? 0}–#${b.endSeq ?? 0}`,
-    detail: `≈${formatTokens(b.tokens)} · 原样送给模型`,
+    detail: `≈${formatTokens(b.tokens)} · 未折叠对话`,
   };
 }
 
@@ -204,13 +204,13 @@ export function ContextMapSvg({
               ? PART_LABELS[b.part]
               : b.kind === "fold"
                 ? `${b.blockId ?? "摘要"}`
-                : `原文 · ${formatTokens(b.tokens)}`,
+                : `对话 · ${formatTokens(b.tokens)}`,
           (b) =>
             b.kind === "part" && b.part !== undefined
               ? (HEAD_SHORT[b.part] ?? "")
               : b.kind === "fold"
                 ? (b.blockId ?? "")
-                : "原文",
+                : "对话",
         )}
         {windowX !== undefined && windowX <= MAP_W + 64 && (
           <>
@@ -249,6 +249,7 @@ const NODE_H = 50;
 const COL_W = 258;
 const ROW_H = 60;
 const HEAD_SHORT: Partial<Record<HerderContextPart, string>> = {
+  folds: "要点",
   system: "提示词",
   tools: "工具",
   memory: "记忆",

@@ -370,6 +370,75 @@ export function segmentKey(s: HerderContextView["segments"][number]): string {
   return s.kind === "fold" ? s.blockId : `raw:${s.startSeq}`;
 }
 
+/** Follow the items actually sent back to their saved segment. The opening line,
+ * evidence and nudges have no source row and get a separate slice. */
+function projectedSizes(view: HerderContextView) {
+  const now = view.now;
+  const sizes = new Map<string, number>();
+  const add = (id: string, n: number) => sizes.set(id, (sizes.get(id) ?? 0) + n);
+  if (!now?.budget) {
+    for (const s of view.segments) add(segmentKey(s), s.kind === "fold" ? s.tokensAfter : s.tokens);
+    return sizes;
+  }
+  const hasOrigins = now.items.some((i) => i.seq !== undefined || i.blockId !== undefined);
+  if (!hasOrigins) {
+    // Older samples have totals but no source positions. Preserve the part totals.
+    for (const kind of ["fold", "raw"] as const) {
+      const segments = view.segments.filter((s) => s.kind === kind);
+      const weight = (s: HerderContextView["segments"][number]) =>
+        s.kind === "fold" ? s.tokensAfter : s.tokens;
+      const sum = segments.reduce((n, s) => n + weight(s), 0);
+      const tokens =
+        kind === "fold" ? now.parts.folds : now.parts.owner + now.parts.herder + now.parts.results;
+      let assigned = 0;
+      for (const [i, s] of segments.entries()) {
+        const share =
+          i === segments.length - 1
+            ? tokens - assigned
+            : Math.floor((tokens * weight(s)) / Math.max(1, sum));
+        add(segmentKey(s), share);
+        assigned += share;
+      }
+      if (assigned < tokens) add("part:folds", tokens - assigned);
+    }
+    return sizes;
+  }
+  let cursor = 0;
+  const active = new Set(view.segments.filter((s) => s.kind === "fold").map((s) => s.blockId));
+  for (const item of now.items) {
+    if (HEAD_PARTS.includes(item.part)) continue;
+    if (item.blockId && active.has(item.blockId)) {
+      add(item.blockId, item.tokens);
+      continue;
+    }
+    if (item.seq === undefined) {
+      add("part:folds", item.tokens);
+      continue;
+    }
+    if (item.part === "folds") {
+      const children = view.folds.filter((f) => f.callSeq === item.seq && active.has(f.blockId));
+      if (children.length) {
+        const weight = children.reduce((n, f) => n + f.tokensAfter, 0);
+        let remaining = item.tokens;
+        for (const [i, f] of children.entries()) {
+          const share =
+            i === children.length - 1
+              ? remaining
+              : Math.floor((item.tokens * f.tokensAfter) / Math.max(1, weight));
+          add(f.blockId, share);
+          remaining -= share;
+        }
+        continue;
+      }
+    }
+    while (cursor < view.segments.length && (view.segments[cursor]?.endSeq ?? 0) < item.seq)
+      cursor++;
+    const segment = view.segments[cursor];
+    add(segment ? segmentKey(segment) : "part:folds", item.tokens);
+  }
+  return sizes;
+}
+
 /** Boxes for the two bars of the map. Both use one scale, so the drop in size shows. */
 export function mapLayout(view: HerderContextView): MapLayout {
   const head =
@@ -379,9 +448,8 @@ export function mapLayout(view: HerderContextView): MapLayout {
     0,
   );
   const headTokens = head.reduce((n, p) => n + (view.now?.parts[p] ?? 0), 0);
-  const bottomTokens =
-    headTokens +
-    view.segments.reduce((n, s) => n + (s.kind === "fold" ? s.tokensAfter : s.tokens), 0);
+  const projected = projectedSizes(view);
+  const bottomTokens = headTokens + [...projected.values()].reduce((n, size) => n + size, 0);
   const scale = Math.max(topTokens, bottomTokens, 1);
   const top: MapBox[] = [];
   let x = 0;
@@ -400,11 +468,22 @@ export function mapLayout(view: HerderContextView): MapLayout {
     x += w;
   }
   for (const s of view.segments) {
-    const tokens = s.kind === "fold" ? s.tokensAfter : s.tokens;
+    const tokens = projected.get(segmentKey(s)) ?? 0;
+    if (!tokens) continue;
     const w = Math.max(MIN_BOX, tokens / scale);
     bottom.push(box(s, x, w, tokens));
     x += w;
   }
+  const notes = projected.get("part:folds") ?? 0;
+  if (notes > 0)
+    bottom.push({
+      key: "part:folds",
+      kind: "part",
+      part: "folds",
+      x,
+      w: Math.max(MIN_BOX, notes / scale),
+      tokens: notes,
+    });
   return {
     top,
     bottom,

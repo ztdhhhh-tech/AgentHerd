@@ -153,3 +153,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0146](0146-route-managed-task-models.md) | Route managed task models within an estimated budget | Proposed |
 | [0147](0147-verify-workflow-results.md) | Check workflow deliverables in the task copy and bound corrections by owner policy | Proposed |
 | [0148](0148-local-tool-discovery.md) | Discover tool capabilities locally and validate each dispatch | Proposed |
+| [0149](0149-reversible-context-budgets.md) | Bound requests with reversible excerpts, source checks and nested automatic folds | Proposed |

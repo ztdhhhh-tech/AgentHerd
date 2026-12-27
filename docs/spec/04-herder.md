@@ -15,7 +15,8 @@ Applied ADRs: [0133](../adr/0133-mailbox-checks-and-receipts.md), [0003](../adr/
 [0126](../adr/0126-oh-my-pi.md),
 [0136](../adr/0136-the-herder-checks-a-result-before-telling-it.md),
 [0139](../adr/0139-a-task-learns-what-became-of-its-push.md),
-[0142](../adr/0142-manage-the-acp-process-tree.md).
+[0142](../adr/0142-manage-the-acp-process-tree.md),
+[0149](../adr/0149-reversible-context-budgets.md).
 
 AgentHerd has three roles:
 
@@ -214,7 +215,9 @@ later task gets and which counts as the owner allowing that step.
   acts on it only when the owner confirms it in their current message, except for the
   `Open objectives:` line. `search_context` and `decompress` bring folded parts back. The working window is the owner's pick on the 上下文 tab (64K, 128K by default, 256K or the
   model's whole window), never more than the model's own
-  ([ADR 0097](../adr/0097-the-owner-picks-the-herders-working-window.md)). At 90 % of it AgentHerd folds the oldest
+  ([ADR 0097](../adr/0097-the-owner-picks-the-herders-working-window.md)). Long tool results
+  outside the most recent two rounds can be shortened to diagnostic excerpts with refs.
+  Starting at 80% pressure, recent results can also shrink. At 90% AgentHerd folds the oldest
   whole turns itself (never the current one); a "context too long" error folds about half and
   retries once
   ([ADR 0045](../adr/0045-herder-context-folded-by-the-model.md)). Each fold is a row of
@@ -225,6 +228,19 @@ later task gets and which counts as the owner allowing that step.
   and fold nudges as ephemeral tail notes without mutating persisted user messages, and re-anchors
   Anthropic `cache_control` breakpoints onto the last persisted message before those notes
   ([ADR 0113](../adr/0113-turn-memory-rides-after-the-conversation.md)).
+- The [input budget](../context-compression.md) includes the fixed prompt, tool definitions,
+  per-turn memory, notes and message text. Fold toward 60% of the window. Three adjacent
+  automatic folds of the same level can merge up to level three if the parent is smaller
+  and covers exactly the same messages. If needed, the request temporarily defers earlier
+  whole rounds. Keep the current owner message intact and flag any remaining excess.
+- Quote detected goals, constraints, status claims, pending work and past approval outcomes
+  from folded or deferred history in a bounded ephemeral note. The note takes at most 5.5%
+  of the working window or 2,600 estimated tokens, whichever is smaller. Check source
+  references and literal excerpts, show any omissions and keep historical decisions separate
+  from current permission. `search_context` covers visible and folded history and can page an
+  original message or tool result by ref. `decompress` accepts an offset for long blocks.
+  **压缩详情** shows the estimates, tool savings, fold depth and excerpt coverage for the
+  next request as rebuilt from local records.
 - The system prompt is grouped (Tasks, Looking things up, Apps and accounts, Mailbox, Memory,
   Rules, How you talk, the folding rules, Showing things, Connected accounts) and says each thing
   once. A detail that only matters when the owner names it (an agent, ZCode, quotes, funds, news)

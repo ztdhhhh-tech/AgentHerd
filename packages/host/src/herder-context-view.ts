@@ -246,14 +246,21 @@ function rebuild(
   const messages = prompt === undefined ? [...log] : [promptMessage(prompt) as Message, ...log];
   const context = new HerderContext(
     // The working window is worked out already; 0 lets the context use all of it.
-    { contextWindow: () => window, contextCap: () => 0, messages: () => messages, audit: () => {} },
+    {
+      contextWindow: () => window,
+      contextCap: () => 0,
+      messages: () => messages,
+      audit: () => {},
+      clean: (text) => store.memory.redact(text),
+    },
     log as Message[],
     store.getState<Saved>(CONTEXT_STATE_KEY),
     saved,
   );
   const view = context.project(messages);
-  const measured = measureContext(view, window);
+  const measured = context.snapshot ?? measureContext(view, window);
   const now: HerderContextNow = {
+    ...(context.snapshot?.budget ? { budget: context.snapshot.budget } : {}),
     tokens: measured.tokens,
     window: measured.window,
     foldAt: measured.foldAt,

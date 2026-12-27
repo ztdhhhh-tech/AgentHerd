@@ -101,10 +101,35 @@ describe("folds, the map and the tree (ADR 0095)", () => {
     const top = new Map(map.top.map((b) => [b.key, b]));
     const bottom = new Map(map.bottom.map((b) => [b.key, b]));
     expect(bottom.get("b4")?.w).toBeLessThan((top.get("b4")?.w ?? 0) / 10);
-    // A stretch the model reads as it was is the same width in both bars.
-    expect(bottom.get("raw:191")?.w).toBeCloseTo(top.get("raw:191")?.w ?? 0);
+    expect(map.bottomTokens).toBe(view.now?.tokens);
+    expect(bottom.get("raw:191")?.w).toBeLessThan(top.get("raw:191")?.w ?? 0);
+    const legacy = structuredClone(view);
+    if (legacy.now) delete legacy.now.budget;
+    expect(mapLayout(legacy).bottom.find((b) => b.key === "raw:191")?.w).toBeCloseTo(
+      top.get("raw:191")?.w ?? 0,
+    );
     const last = map.top.at(-1);
     expect((last?.x ?? 0) + (last?.w ?? 0)).toBeCloseTo(1, 2);
+  });
+
+  it("maps actual shortened messages and evidence separately while keeping the saved bar intact", () => {
+    const view = sampleHerderContext();
+    if (!view.now) throw new Error("No context");
+    const item = { label: "excerpt", text: "example", more: 0 };
+    view.now.items = [
+      { ...item, part: "folds", tokens: 2300, blockId: "b4" },
+      { ...item, part: "folds", tokens: 3000, blockId: "b3" },
+      { ...item, part: "results", seq: 198, tokens: 26_400 },
+      { ...item, part: "owner", seq: 230, tokens: 9_800 },
+      { ...item, part: "herder", seq: 245, tokens: 18_600 },
+      { ...item, part: "folds", tokens: 1000 },
+    ];
+    const layout = mapLayout(view);
+    expect(layout.bottomTokens).toBe(view.now.tokens);
+    expect(layout.top.find((s) => s.key === "raw:191")?.tokens).toBe(58_200);
+    expect(layout.bottom.find((s) => s.key === "raw:191")?.tokens).toBe(54_800);
+    expect(layout.bottom.find((s) => s.key === "part:folds")?.tokens).toBe(1000);
+    expect(layout.bottom.find((s) => s.key === "b4")?.tokens).toBe(2300);
   });
 
   it("builds the tree in reading order, folds holding the folds they took in", () => {

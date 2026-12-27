@@ -62,6 +62,7 @@ export type {
   FeedItem,
   FeedQuery,
   FeedSource,
+  HerderContextBudget,
   HerderContextItem,
   HerderContextPart,
   HerderContextParts,

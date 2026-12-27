@@ -343,6 +343,10 @@ export type HerderContextParts = Record<HerderContextPart, number>;
 
 /** One piece of a request: a message, a tool's schema, the system prompt. */
 export interface HerderContextItem {
+  /** Origin in the saved log, when this is a projected conversation message. */
+  seq?: number;
+  /** Origin of a rendered fold note. */
+  blockId?: string;
   part: HerderContextPart;
   label: string;
   tokens: number;
@@ -353,8 +357,23 @@ export interface HerderContextItem {
 }
 export const HERDER_CONTEXT_ITEM_TEXT_MAX = 1500;
 
+/** Estimated pressure and coverage of the projected request. No owner text is stored here. */
+export interface HerderContextBudget {
+  original: number;
+  projected: number;
+  target: number;
+  shortenedResults: number;
+  savedResultTokens: number;
+  levels: number;
+  identified: number;
+  carried: number;
+  restored: number;
+  deferredTurns: number;
+}
+
 /** The Herder's last request, measured before it went out (estimated tokens). */
 export interface HerderContextSnapshot {
+  budget?: HerderContextBudget;
   at: string;
   tokens: number;
   /** The working window (the model's, at most 128K) and where a forced fold starts. */

@@ -10,6 +10,7 @@ import type {
 import { ChevronDown, CircleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { herderReasonLabel } from "../../components/labels";
+import { Modal } from "../../components/Modal";
 import { Button } from "../../components/ui";
 import {
   dollars,
@@ -25,6 +26,95 @@ import {
 } from "../../herder-context";
 import { call, useApp } from "../../store";
 import { type HerderTab, type TooltipState, tooltipHandlers } from "./types";
+
+function CompressionDetails({ now }: { now: NonNullable<HerderContextView["now"]> }) {
+  const [open, show] = useState(false);
+  const b = now.budget;
+  if (!b) return null;
+  const missing = b.identified - b.carried;
+  const saved = Math.max(0, b.original - b.projected);
+  const metrics = [
+    ["压缩前", formatTokens(b.original)],
+    ["预计发送", formatTokens(b.projected)],
+    ["输入预算", formatTokens(b.target)],
+    ["摘要层级", b.levels ? `${b.levels} 层` : "未折叠"],
+    ["工具输出节省", formatTokens(b.savedResultTokens)],
+    ["暂未带入", `${b.deferredTurns} 轮`],
+  ];
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="查看压缩详情"
+        onClick={() => show(true)}
+        className="flex flex-wrap items-baseline justify-between gap-x-2 text-left text-ink-muted text-xs tabular-nums hover:text-ink"
+      >
+        <span>
+          工具摘录 {b.shortenedResults} 条
+          <span className={missing ? "text-warning-text" : ""}>
+            {" "}
+            · 要点保留 {b.carried}/{b.identified}
+          </span>
+        </span>
+        <span className="text-accent-text">压缩详情 →</span>
+      </button>
+      {open && (
+        <Modal
+          title="上下文压缩详情"
+          onClose={() => show(false)}
+          description="按当前窗口估算下一次请求"
+        >
+          <div className="space-y-4 text-ink-2 text-sm">
+            <div>
+              <p className="font-semibold text-ink">
+                预计节省 {formatTokens(saved)} tokens
+                {b.original > 0 ? ` · ${percent(saved, b.original)}` : ""}
+              </p>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-inset">
+                <div
+                  className="h-full rounded-full bg-accent"
+                  style={{
+                    width: `${Math.min(100, (100 * saved) / Math.max(1, b.original))}%`,
+                  }}
+                />
+              </div>
+            </div>
+            <dl className="grid grid-cols-3 gap-x-3 gap-y-4 rounded-lg border border-line bg-inset p-3">
+              {metrics.map(([name, value]) => (
+                <div key={name}>
+                  <dt className="text-ink-muted text-xs">{name}</dt>
+                  <dd className="mt-1 font-semibold text-ink tabular-nums">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            <div className="space-y-1.5 leading-relaxed">
+              <h4 className="font-semibold text-ink">
+                历史要点 · 已带入 {b.carried} / {b.identified}
+              </h4>
+              <p>
+                从原文补回 {b.restored}{" "}
+                条。核对范围包括目标、限制、已报告进度、待办和审批记录。历史审批不能授权新操作。
+              </p>
+              {missing > 0 && (
+                <p className="text-warning-text">
+                  预算内未带入 {missing} 条要点，可在下方对话树中查看原文。
+                </p>
+              )}
+              {b.projected > b.target && (
+                <p className="text-warning-text">
+                  当前请求超出输入预算。请缩短本轮输入或调整工作窗口。
+                </p>
+              )}
+            </div>
+            <p className="text-ink-muted text-xs leading-relaxed">
+              估算含提示词、工具定义和引用标记，实际用量以模型返回为准。要点计数仅核对识别出的原文片段，完整记录保存在本地。
+            </p>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
 
 export function HerderTopBar({
   herder,
@@ -305,6 +395,7 @@ export function HerderSummaryStrip({
                 />
               </div>
 
+              <CompressionDetails now={now} />
               {popoverOpen && (
                 <div className="absolute top-[42px] left-3 z-40 w-[320px] rounded-card border border-line-strong bg-surface-raised p-3 shadow-(--ah-shadow-popover)">
                   <div className="mb-2 flex items-start justify-between gap-2">

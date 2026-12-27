@@ -5,6 +5,7 @@
 
 import type {
   CustomApi,
+  HerderContextBudget,
   HerderContextItem,
   HerderContextParts,
   HerderFoldBy,
@@ -367,6 +368,7 @@ export interface HerderRequestView {
 
 /** What the next request would send, rebuilt from herd.db (ADR 0095). */
 export interface HerderContextNow {
+  budget?: HerderContextBudget;
   tokens: number;
   /**
    * The working window (the owner's pick, never more than the model's, ADR 0097) and where
